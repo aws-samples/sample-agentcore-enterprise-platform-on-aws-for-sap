@@ -97,8 +97,8 @@ for the use case it creates.
 
 ### Listing a use case in the catalog
 
-`use-cases/catalog.yaml` lists the use cases that live in their own repositories. The README's
-[sample use cases](README.md#sample-use-cases) table and the docs' use-case lists are
+`use-cases/catalog.yaml` lists the use cases that live in their own repositories. The
+[catalog](use-cases/README.md#catalog) table and the docs' use-case lists are
 generated from it, so a listed use case appears in them whether or not it is installed. To
 list one, add an entry and run `python scripts/gen_use_case_index.py`:
 

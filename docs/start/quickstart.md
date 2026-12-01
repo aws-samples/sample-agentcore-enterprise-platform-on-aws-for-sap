@@ -81,7 +81,7 @@ layers:
 
 Choose a use case. One in the [catalog](../../use-cases/README.md#catalog) lives in its own
 repository, so install it into this checkout first with `usecase add`
-([Install a sample use case](../../README.md#install-a-sample-use-case)). Its page says what to add to `platform.yaml`: its entry under `use_cases:`, its access row
+([Installing a sample use case](../../use-cases/README.md#installing-a-sample-use-case)). Its page says what to add to `platform.yaml`: its entry under `use_cases:`, its access row
 under `layers.sap.access`, and any interceptor check of its own.
 
 <!-- use-cases:begin enable -->
