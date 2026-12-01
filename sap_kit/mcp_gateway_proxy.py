@@ -14,7 +14,7 @@ refreshed underneath.
     mcp_gateway_proxy.py --use-case <name> --tool <read> [--tool <read> ...]
 
 A use case's `mcp-config` verb prints the block to paste into a host, with its reads
-filled in (`./scripts/deploy.sh usecase run business-operations mcp-config`).
+filled in (`./scripts/deploy.sh usecase run <name> mcp-config`).
 
 **Read-only, and only that use case's tools.** The Gateway is shared, so `tools/list`
 also carries other use cases' targets; this proxy offers a tool only when its target

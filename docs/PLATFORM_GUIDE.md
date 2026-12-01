@@ -177,6 +177,12 @@ CloudFormation update. Know these limits:
 - It is refused under `deployment.mode: production`.
 - A release candidate always gets a full deploy.
 
+A Workshop Studio event can build the platform in each participant account. Its CodeBuild
+bootstrap template (`WorkshopStack.yaml`) clones this repository and runs
+`./manage-workshop-stack.sh Create|Update|Delete` from the root. The script runs
+`deploy.sh deploy` or `deploy.sh destroy` without prompts. It reads the event's
+`platform.yaml` from `s3://<AssetsBucketName>/<AssetsBucketPrefix>platform.yaml`, so upload
+that file with the workshop's assets. Delete reads the same file, so it removes the same stacks.
 
 ### Verify
 

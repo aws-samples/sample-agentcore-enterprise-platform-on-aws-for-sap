@@ -7,7 +7,7 @@ or code, where that name is different.
 Each use case defines its own terms, such as its cases and its controls, in its own glossary:
 
 <!-- use-cases:begin glossary -->
-- [SAP exception handling](../../use-cases/business-operations/docs/glossary.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/glossary.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## Building blocks

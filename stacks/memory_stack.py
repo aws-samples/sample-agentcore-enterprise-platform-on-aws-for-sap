@@ -4,6 +4,7 @@
 
 Implements Requirement 8: AgentCore Memory Configuration
 - AgentCore Memory resource with semantic and user_preference strategies
+- Per-actor long-term namespaces (one user can never read another's records)
 - Optional KMS CMK encryption for data at rest
 - SSM Parameters for cross-stack consumption
 """
@@ -15,20 +16,27 @@ from constructs import Construct
 
 from infra_utils.policy_loader import load_control_json
 
-# Per-actor namespaces, so records extracted for one user are never retrieved
-# for another. Summaries are per session as well.
-_ACTOR_NS = "/strategies/{memoryStrategyId}/actors/{actorId}/"
+# Long-term memory namespaces, one per actor. AgentCore Memory substitutes the
+# documented {actorId} placeholder with the actor id of each event at
+# extraction time, so records land under /users/<actor>/... and never in a
+# namespace shared by every user. See "Organize memory records with
+# namespaces":
+# https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/session-actor-namespace.html
+# The agents resolve the same templates with the verified JWT sub when they
+# retrieve (agent-code/shared/jwt_claims.py; tests keep the two in sync).
+USER_PREFERENCE_NAMESPACE = "/users/{actorId}/preferences"
+SEMANTIC_NAMESPACE = "/users/{actorId}/facts"
+# Summaries are per session as well. An explicit agents.memory.strategies list
+# uses the same per-actor templates, so the runtime roles' namespace scoping
+# (stacks/runtime_stack.py, ACTOR_NAMESPACE) holds for every strategy.
+SUMMARY_NAMESPACE = "/users/{actorId}/sessions/{sessionId}/summary"
 _STRATEGIES = {
-    "semantic": ("semantic", "SemanticMemoryStrategyProperty", _ACTOR_NS),
-    "summary": (
-        "summary",
-        "SummaryMemoryStrategyProperty",
-        _ACTOR_NS + "sessions/{sessionId}/",
-    ),
+    "semantic": ("semantic", "SemanticMemoryStrategyProperty", SEMANTIC_NAMESPACE),
+    "summary": ("summary", "SummaryMemoryStrategyProperty", SUMMARY_NAMESPACE),
     "user_preference": (
         "user_pref",
         "UserPreferenceMemoryStrategyProperty",
-        _ACTOR_NS,
+        USER_PREFERENCE_NAMESPACE,
     ),
 }
 
@@ -73,7 +81,7 @@ class MemoryStack(cdk.Stack):
                 user_preference_memory_strategy=agentcore.CfnMemory.UserPreferenceMemoryStrategyProperty(
                     name=f"{name}_user_pref",
                     description="User preference tracking strategy",
-                    namespaces=["USER_ID"],
+                    namespaces=[USER_PREFERENCE_NAMESPACE],
                 ),
             ),
         ]
@@ -86,7 +94,7 @@ class MemoryStack(cdk.Stack):
                     semantic_memory_strategy=agentcore.CfnMemory.SemanticMemoryStrategyProperty(
                         name=f"{name}_semantic",
                         description="Semantic fact extraction and override strategy",
-                        namespaces=["AGENT_ID"],
+                        namespaces=[SEMANTIC_NAMESPACE],
                     ),
                 ),
             )

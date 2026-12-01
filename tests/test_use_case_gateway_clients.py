@@ -197,6 +197,16 @@ def test_direct_mode_publishes_declared_apps_and_creates_no_client():
     assert "AllowedClients" not in authorizer
 
 
+def _arn(value) -> str:
+    """A synthesized ARN as a string, its partition rendered as aws."""
+    if isinstance(value, dict) and "Fn::Join" in value:
+        sep, parts = value["Fn::Join"]
+        return sep.join(_arn(part) for part in parts)
+    if value == {"Ref": "AWS::Partition"}:
+        return "aws"
+    return value
+
+
 def test_the_gateway_role_trusts_only_this_deployments_gateway():
     roles = [
         r
@@ -205,13 +215,13 @@ def test_the_gateway_role_trusts_only_this_deployments_gateway():
     ]
     (statement,) = roles[0]["Properties"]["AssumeRolePolicyDocument"]["Statement"]
     assert statement["Principal"] == {"Service": "bedrock-agentcore.amazonaws.com"}
-    assert statement["Condition"] == {
-        "StringEquals": {"aws:SourceAccount": "111111111111"},
-        "ArnLike": {
-            "aws:SourceArn": "arn:aws:bedrock-agentcore:us-east-1:111111111111"
-            ":gateway/proj-dev-gateway-*"
-        },
-    }
+    condition = statement["Condition"]
+    assert condition["StringEquals"] == {"aws:SourceAccount": "111111111111"}
+    assert condition.keys() == {"StringEquals", "ArnLike"}
+    assert condition["ArnLike"].keys() == {"aws:SourceArn"}
+    assert _arn(condition["ArnLike"]["aws:SourceArn"]) == (
+        "arn:aws:bedrock-agentcore:us-east-1:111111111111:gateway/proj-dev-gateway-*"
+    )
 
 
 def _role_statements(template) -> list[dict]:
@@ -247,7 +257,7 @@ def test_token_exchange_grants_are_the_platforms_and_direct_only(token_exchange)
     # Measured on the OBO spike: the directory itself must be on the vault call.
     assert (
         "arn:aws:bedrock-agentcore:us-east-1:111111111111:workload-identity-directory/default"
-        in vault["Resource"]
+        in [_arn(r) for r in vault["Resource"]]
     )
     assert statements["TokenExchangeWorkloadToken"]["Action"] == [
         "bedrock-agentcore:GetWorkloadAccessToken",

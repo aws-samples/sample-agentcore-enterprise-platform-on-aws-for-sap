@@ -133,3 +133,30 @@ deployment:
 - **Network (opt-in):** the `networking` stack adds a virtual private cloud (VPC)
   and endpoints; the gateway VPC endpoint policy allows OAuth pass-through and
   restricts SigV4 calls to the organization.
+
+## Memory isolation model
+
+- **Per-actor namespaces.** Every long-term strategy in `stacks/memory_stack.py`
+  writes to a namespace templated on AgentCore Memory's `{actorId}`
+  placeholder: `/users/{actorId}/preferences` (user preference) and
+  `/users/{actorId}/facts` (semantic, only with `use_long_term_memory`). An
+  explicit `agents.memory.strategies` list uses the same templates, plus
+  `/users/{actorId}/sessions/{sessionId}/summary` for `summary`. No namespace
+  is shared between users.
+- **IAM holds each runtime to its actors.** The runtime role allows
+  `RetrieveMemoryRecords` only on this deployment's Memory and only on
+  namespaces under `/users/<actor>/`: a use-case runtime under its own
+  `uc-<name>:` actors, every other runtime under any actor but the `uc-` ones.
+  The event actions are held to the same partition on `bedrock-agentcore:actorId`.
+- **The actor is the verified JWT `sub`.** The agents take the actor id from
+  `extract_user_id_from_context` (signature, issuer, and client verified),
+  never from the request body. Actor ids that are not namespace-safe (for
+  example containing `/` or braces) are rejected.
+- **Retrieval is scoped to the caller.** The Strands session manager is built
+  with a retrieval config keyed only by `/users/{sub}/...`, with `top_k` and
+  `relevance_score` from the `LTM_TOP_K` / `LTM_RELEVANCE_SCORE` runtime env
+  (defaults 10 and 0.3), so user B cannot recall user A's records.
+- **Scope.** Retrieval wiring currently covers the `strands-agent` and
+  `agui-strands-agent` patterns. The other patterns are tracked under the
+  separate memory feature. Short-term events are already partitioned by
+  `actor_id` + `session_id`.

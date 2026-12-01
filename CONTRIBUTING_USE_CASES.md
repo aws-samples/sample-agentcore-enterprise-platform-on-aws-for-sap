@@ -81,6 +81,11 @@ A use case can live in its own repository and be added to a checkout of the plat
    addresses, and the Secrets Manager secrets to create. It also prints every key where your
    value differs from the example's.
 
+To move to a newer release of a use case that `add` copied in, run `add` again with the new
+`--ref` and `--replace`. It replaces the folder and merges any new keys from its
+`platform.example.yaml`. It refuses a folder this checkout ships, and a git clone, which you
+update with git.
+
 `add` runs no code from the use case. The next synth runs its `stack.py`, so add only use
 cases whose code you trust. `.gitignore` ignores every folder under `use-cases/` except
 the shipped ones, so git does not track an added use case. To commit one to your
@@ -89,6 +94,31 @@ for the use case it creates.
 
 `usecase remove <name>` takes the use case out of the checkout again:
 [Removing a use case from the repository](#removing-a-use-case-from-the-repository).
+
+### Listing a use case in the catalog
+
+`use-cases/catalog.yaml` lists the use cases that live in their own repositories. The README's
+[sample use cases](README.md#sample-use-cases) table and the docs' use-case lists are
+generated from it, so a listed use case appears in them whether or not it is installed. To
+list one, add an entry and run `python scripts/gen_use_case_index.py`:
+
+```yaml
+  - name: invoice-match              # its manifest's name
+    summary: One line, as in its manifest.
+    description: >-                  # the README table's "What it does": what, and for whom
+      Matches supplier invoices to purchase orders and goods receipts, for accounts
+      payable teams.
+    repo: https://github.com/example/invoice-match
+    repo_title: Invoice Matching on AWS   # optional: the repository's product name
+    ref: v1.2.0                      # the release tested against this platform
+    docs:                            # its manifest's docs block; paths from the repo root
+      title: Invoice matching
+      entry: README.md
+      quickstart: docs/quickstart.md
+```
+
+Raise `ref` when a newer release of the use case passes against the platform. The
+`catalog-use-cases` CI job installs each entry at its `ref` and runs its tests.
 
 ## The rules the tooling enforces
 

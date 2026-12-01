@@ -36,6 +36,11 @@ Then list the use cases in this checkout. Read each `use-cases/*/manifest.yaml`,
 for its terms, `roles` for its roles and the pages each role reads, and `quickstart` to deploy
 it. Offer `docs/start/concepts.md` if they want the parts explained.
 
+Then read `use-cases/catalog.yaml`: the use cases that live in their own repositories. For
+each one that is not installed, give its `docs.title` and `summary`, and the command that
+installs it: `./scripts/deploy.sh usecase add <repo> --ref <ref>`. Once installed, its skills
+are linked here like any other use case's.
+
 ## 2. Identify the role
 
 Ask which role is closest. The platform and SAP roles are in `docs/start/roles.md`. Each use
@@ -49,7 +54,7 @@ analyst) and `sec-` (security engineer or control owner).
 
 | They are | Hand them to |
 |---|---|
-| A cloud engineer setting it up in an AWS account | The use case's `cloud-` deploy skill, or its `docs.quickstart` page to do it by hand. Without a use case in mind, `docs/start/quickstart.md` |
+| A cloud engineer setting it up in an AWS account | Install the use case first if it is only in the catalog (step 1). Then the use case's `cloud-` deploy skill, or its `docs.quickstart` page to do it by hand. Without a use case in mind, `docs/start/quickstart.md` |
 | An AI engineer building a different use case | `dev-add-sap-use-case`, or `CONTRIBUTING_USE_CASES.md` without SAP |
 | Someone with a use case from another repository | `./scripts/deploy.sh usecase add <git-url\|path>`: it copies the use case into `use-cases/` and adds its entries to `platform.yaml`. "Use cases from other repositories" in `CONTRIBUTING_USE_CASES.md` |
 | An SAP Basis administrator | `layers/sap/sap-setup.md`, starting at "Prerequisite decisions" |

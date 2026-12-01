@@ -69,3 +69,10 @@ def test_render_marks_absent_and_differing_rows():
     assert gen.ABSENT in out
     assert "| `observability.y` | `[a, b]` | `[a, b]` | `[a, b]` |" in out
     assert out.index("observability.y") < out.index("security.x")
+
+
+def test_posture_flags_name_what_hardened_leaves_out():
+    text = gen.posture_flags()
+    assert "**workshop** is `--posture dev`" in text
+    assert "**secure** is `--posture hardened` plus" in text
+    assert "`security.cedar.enabled: true`" in text

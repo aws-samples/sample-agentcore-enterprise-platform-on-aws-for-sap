@@ -12,8 +12,23 @@ from aws_cdk import aws_logs as logs
 from aws_cdk import aws_ssm as ssm
 from constructs import Construct
 
-from infra_utils import log_retention
 from infra_utils.policy_loader import load_control
+
+# AZs used when the caller does not pin them; production runs one NAT per AZ.
+DEFAULT_MAX_AZS = 2
+
+_RETENTION_BY_DAYS = {
+    30: logs.RetentionDays.ONE_MONTH,
+    90: logs.RetentionDays.THREE_MONTHS,
+    180: logs.RetentionDays.SIX_MONTHS,
+    365: logs.RetentionDays.ONE_YEAR,
+}
+
+
+def _retention(days: int) -> logs.RetentionDays:
+    if days not in _RETENTION_BY_DAYS:
+        raise ValueError("log_retention_days must be one of 30, 90, 180, or 365")
+    return _RETENTION_BY_DAYS[days]
 
 
 class NetworkingStack(cdk.Stack):
@@ -46,8 +61,13 @@ class NetworkingStack(cdk.Stack):
         az_kwargs = (
             {"availability_zones": availability_zones}
             if availability_zones
-            else {"max_azs": 2}
+            else {"max_azs": DEFAULT_MAX_AZS}
         )
+        # Production (retain_data) gets at least one NAT per AZ so a single-AZ
+        # failure does not cut egress; otherwise security.vpc.egress decides.
+        az_count = len(availability_zones) if availability_zones else DEFAULT_MAX_AZS
+        if retain_data:
+            nat_gateways = max(nat_gateways, az_count)
 
         if vpc_id:
             # An existing VPC: its routes, NAT and gateway endpoints stay its owner's.
@@ -82,15 +102,19 @@ class NetworkingStack(cdk.Stack):
                 ],
             )
 
-        # Production keeps a record of who talked to what from inside the VPC.
+        # Production: VPC flow logs to CloudWatch with bounded retention.
         if retain_data:
+            flow_log_group = logs.LogGroup(
+                self,
+                "VpcFlowLogs",
+                log_group_name=f"/aws/vpc/{prefix}-flow-logs",
+                retention=_retention(log_retention_days),
+                removal_policy=cdk.RemovalPolicy.RETAIN,
+            )
             self.vpc.add_flow_log(
                 "FlowLog",
-                destination=ec2.FlowLogDestination.to_cloud_watch_logs(
-                    log_retention.log_group(
-                        self, "FlowLogs", log_retention_days, retain_data
-                    )
-                ),
+                destination=ec2.FlowLogDestination.to_cloud_watch_logs(flow_log_group),
+                traffic_type=ec2.FlowLogTrafficType.ALL,
             )
 
         # Security group for the AgentCore runtime ENIs. AgentCore creates the
@@ -194,21 +218,11 @@ class NetworkingStack(cdk.Stack):
 
         self.migration_dependency_probe = None
         if migration_private_dependencies:
-            retention_by_days = {
-                30: logs.RetentionDays.ONE_MONTH,
-                90: logs.RetentionDays.THREE_MONTHS,
-                180: logs.RetentionDays.SIX_MONTHS,
-                365: logs.RetentionDays.ONE_YEAR,
-            }
-            if log_retention_days not in retention_by_days:
-                raise ValueError(
-                    "log_retention_days must be one of 30, 90, 180, or 365"
-                )
             probe_log_group = logs.LogGroup(
                 self,
                 "MigrationDependencyProbeLogs",
                 log_group_name=f"/aws/lambda/{prefix}-migration-network-probe",
-                retention=retention_by_days[log_retention_days],
+                retention=_retention(log_retention_days),
                 removal_policy=(
                     cdk.RemovalPolicy.RETAIN
                     if retain_data

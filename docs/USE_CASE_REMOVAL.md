@@ -12,7 +12,7 @@ Each use case has its own removal page. It adds what is specific to the use case
 of its stacks, the data it keeps, and the clean-up outside AWS:
 
 <!-- use-cases:begin remove -->
-- [SAP exception handling](../use-cases/business-operations/docs/operating/removal.md#use-case-removal) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/operating/removal.md#use-case-removal) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../use-cases/claude-3p-on-bedrock/README.md#remove) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../use-cases/hello-sap/walkthrough.md#remove) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -35,7 +35,9 @@ If you take it out of `platform.yaml` first, nothing deletes its stacks:
 Delete the use case's folder last, for the same reason. If the folder is gone while
 `platform.yaml` still names the use case, every synth stops with `use case(s) not installed:
 <name>` and lists each key that names it. While its stacks are still deployed, do not only
-delete those keys: put the folder back (`git checkout -- use-cases/<name>`) and start at step 1.
+delete those keys: put the folder back and start at step 1. For a use case this checkout
+ships, run `git checkout -- use-cases/<name>`; for a catalogued one, run the `usecase add`
+command that the error prints.
 
 ## Procedure
 

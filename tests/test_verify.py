@@ -11,13 +11,14 @@ import os
 import subprocess  # nosec B404 — running our own verify scripts, no shell
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 
-from verify import HEALTH_PROMPT, checks_for
+from verify import HEALTH_PROMPT, checks_for, run_checks
 
 from infra_utils.platform_config import (
     PlatformConfig,
@@ -78,6 +79,14 @@ def test_tool_consuming_patterns_require_a_successful_code_interpreter_result():
     assert "--require-tool" not in minimal
 
 
+@pytest.mark.parametrize("pattern", ["claude-sdk-agent", "claude-sdk-multi-agent"])
+def test_claude_patterns_require_their_own_code_interpreter_tool(pattern):
+    invoke = dict(checks_for(suffixes(), pattern))["orchestrator invoke"]
+    assert invoke[invoke.index("--require-tool") + 1] == "execute_code"
+    assert "Use execute_code " in invoke[-1]
+    assert "execute_python_securely" not in invoke[-1]
+
+
 @pytest.mark.parametrize(
     "pattern", ["strands-agent", "agui-strands-agent", "langgraph-agent"]
 )
@@ -89,6 +98,38 @@ def test_migration_uses_a_basic_live_invoke_not_pattern_specific_tools(pattern):
     assert invoke == ["invoke.py", "--require-success", HEALTH_PROMPT]
     assert "--require-tool" not in invoke
     assert "--agui" not in invoke
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "orchestrator",
+        "strands-agent",
+        "langgraph-agent",
+        "claude-sdk-agent",
+        "claude-sdk-multi-agent",
+        "agui-strands-agent",
+        "agui-langgraph-agent",
+    ],
+)
+def test_pattern_invokes_name_their_stream_format(pattern):
+    invoke = dict(checks_for(suffixes(), pattern))["orchestrator invoke"]
+    assert invoke[invoke.index("--pattern") + 1] == pattern
+
+
+def test_run_checks_flushes_each_stage_before_its_child_runs(capsys):
+    seen = []
+
+    def runner(cmd, **kwargs):
+        seen.append((capsys.readouterr().out, kwargs["env"]))
+        return SimpleNamespace(returncode=1 if cmd[1].endswith("b.py") else 0)
+
+    failed = run_checks([("a", ["a.py"]), ("b", ["b.py"])], runner=runner)
+
+    assert failed == ["b"]
+    assert "── a" in seen[0][0]
+    assert "── b" in seen[1][0]
+    assert all(env["PYTHONUNBUFFERED"] == "1" for _, env in seen)
 
 
 def test_migration_preserves_non_runtime_checks():
@@ -112,6 +153,68 @@ def test_migration_preserves_non_runtime_checks():
         "alarms",
         "orchestrator invoke",
     ]
+
+
+ALL_SUFFIXES = {
+    "auth",
+    "identity",
+    "gateway",
+    "memory",
+    "observability",
+    "networking",
+    "runtime-orchestrator",
+    "runtime-code-agent",
+    "runtime-research-agent",
+}
+
+
+def test_federated_platform_side_checks_platform_resources_only():
+    got = names(
+        checks_for(
+            ALL_SUFFIXES,
+            "orchestrator",
+            require_guardrails=True,
+            role="platform",
+        )
+    )
+    assert got == ["identity", "gateway", "observability"]
+
+
+def test_federated_platform_side_keeps_alarms():
+    got = names(checks_for(ALL_SUFFIXES, "orchestrator", alarms=True, role="platform"))
+    assert got == ["identity", "gateway", "observability", "alarms"]
+
+
+def test_federated_platform_side_of_a_real_config():
+    config = PlatformConfig.model_validate(
+        {
+            "deployment": {
+                "strategy": "federated",
+                "platform_account": "111111111111",
+                "workload_accounts": ["222222222222"],
+                "federation": {
+                    "gateway_url": "https://gw.example/mcp",
+                    "issuer_url": "https://issuer.example",
+                    "m2m_client_id": "client",
+                    "m2m_client_secret_name": "secret-name",
+                },
+            },
+            "agents": {"a2a": True},
+            "security": {"networking": True},
+        }
+    )
+    prefix = f"{config.project}-{config.environment}-"
+    footprint = {s.removeprefix(prefix) for s in config.expected_stacks("111111111111")}
+    role = config.federated_role("111111111111")
+    got = names(checks_for(footprint, "orchestrator", role=role))
+    assert got == ["identity", "gateway", "observability"]
+
+
+def test_workload_side_keeps_runtime_checks():
+    got = names(checks_for(ALL_SUFFIXES, "orchestrator", role="workload"))
+    assert "orchestrator invoke" in got
+    assert "networking" in got
+    assert "memory" in got
 
 
 def test_require_guardrails_selects_the_enforcement_check():

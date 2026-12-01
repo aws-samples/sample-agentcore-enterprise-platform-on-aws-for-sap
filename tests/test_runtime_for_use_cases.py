@@ -116,7 +116,7 @@ def test_bytecode_beside_the_source_leaves_the_asset_hash_alone(tmp_path):
     # The source asset's key reaches the build trigger, which rebuilds on any change.
     def asset_keys(stack) -> str:
         return json.dumps(
-            Template.from_stack(stack).to_json()["Resources"]["BuildTriggerCR"]
+            Template.from_stack(stack).to_json()["Resources"]["BuildTriggerProviderCR"]
         )
 
     clean = asset_keys(_stack(tmp_path))

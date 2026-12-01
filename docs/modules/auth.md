@@ -197,8 +197,6 @@ checks that isolate failures before a human signs in.
   `invalid_client` and no mention of whitespace. `deploy.sh` trims the value
   before storing it; if you create the secret yourself, pipe through
   `tr -d '\n\r'` ([step-by-step](../ENTERPRISE_IDP.md)).
-- Entra ID apps need `--enable-id-token-issuance`; without it the login fails
-  *after* the user has authenticated.
 - `invalid_client_secret` from Cognito's own `/oauth2/token` usually means you
   sent another client's secret — the app client and the M2M client each have
   their own.

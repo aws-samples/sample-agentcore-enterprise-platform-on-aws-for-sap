@@ -35,12 +35,18 @@ from infra_utils.platform_config import (
     PlatformConfig,
     VpcConfig,
     apply_environment_overrides,
+    cedar_findings,
+    gateway_tool_configs,
+    gateway_tool_errors,
     load_platform_config,
+    migration_production_error,
+    resolve_deployment_mode,
+    resolve_synth_region,
     to_env,
 )
 from infra_utils.use_case_context import UseCaseContext
 from stacks.auth_stack import AuthStack
-from stacks.gateway_stack import GatewayStack
+from stacks.gateway_stack import DEFAULT_TOOL_CONFIGS, GatewayStack
 from stacks.identity_stack import IdentityStack
 from stacks.memory_stack import MemoryStack
 from stacks.networking_stack import NetworkingStack
@@ -66,13 +72,32 @@ _config_path = app.node.try_get_context("platform_config") or os.environ.get(
 )
 platform_config: PlatformConfig | None = None
 _yaml_env: dict[str, str] = {}
+# deployment.mode in platform.yaml is the source of truth: a differing
+# context/env value is refused unless -c allow_mode_override=true. The override
+# is context-only so a stray environment variable can never set it.
+_mode_context = str(app.node.try_get_context("deployment_mode") or "")
+_mode_env = os.environ.get("DEPLOYMENT_MODE", "")
+_allow_mode_override = (
+    str(app.node.try_get_context("allow_mode_override")).lower() == "true"
+)
+_manifest_mode: str | None = None
 if os.path.exists(_config_path):
+    _loaded_config = load_platform_config(_config_path)
+    # Read before apply_environment_overrides, which may rewrite the mode.
+    _manifest_mode = _loaded_config.deployment.mode
+    deployment_mode = resolve_deployment_mode(
+        _manifest_mode, _mode_context, _mode_env, _allow_mode_override
+    )
+    # Validate the overrides under the RESOLVED mode, not the raw
+    # DEPLOYMENT_MODE variable, so the config and the stacks share one mode.
     platform_config = apply_environment_overrides(
-        load_platform_config(_config_path), dict(os.environ)
+        _loaded_config, {**dict(os.environ), "DEPLOYMENT_MODE": deployment_mode}
     )
     _yaml_env = to_env(platform_config)
     if platform_config.cedar_warning:
         print(f"WARNING: {platform_config.cedar_warning}", file=sys.stderr)
+else:
+    deployment_mode = resolve_deployment_mode(None, _mode_context, _mode_env)
 
 
 def cfg(context_key: str, env_key: str, default: str) -> str:
@@ -88,25 +113,19 @@ def cfg(context_key: str, env_key: str, default: str) -> str:
 # ── Configuration (context, environment, or platform.yaml) ──
 project = cfg("project", "PROJECT_NAME", "agentcore-workshop")
 env_name = cfg("environment", "ENVIRONMENT", "dev")
-region = (
-    app.node.try_get_context("region")
-    or os.environ.get("CDK_DEFAULT_REGION", "")
-    or _yaml_env.get("AWS_REGION", "")
-    or "us-east-1"
+# Region: context > platform.yaml > CDK_DEFAULT_REGION (fills a missing value
+# only; the CDK CLI sets it from the profile) > us-east-1.
+region = resolve_synth_region(
+    context_region=app.node.try_get_context("region") or "",
+    env_region=os.environ.get("CDK_DEFAULT_REGION", ""),
+    manifest_region=_yaml_env.get("AWS_REGION", ""),
 )
 account = os.environ.get("CDK_DEFAULT_ACCOUNT", "")
 
 cdk_env = cdk.Environment(account=account, region=region)
 prefix = f"{project}-{env_name}"
-deployment_mode = cfg("deployment_mode", "DEPLOYMENT_MODE", "workshop")
-if deployment_mode not in {"workshop", "production"}:
-    raise ValueError(
-        f"deployment_mode must be 'workshop' or 'production', got {deployment_mode!r}"
-    )
 production_mode = deployment_mode == "production"
-if production_mode and (
-    platform_config is None or platform_config.deployment.mode != "production"
-):
+if production_mode and _manifest_mode != "production":
     raise ValueError(
         "Production mode must be declared in a validated platform.yaml; direct "
         "context/env flags cannot bypass the production control gate."
@@ -301,6 +320,14 @@ if migration_enabled:
             "the customer's container comes from (migration.source in platform.yaml)."
         )
 
+# Migration x production is refused: the migrated container's Bedrock calls
+# carry no guardrail, so DenyUngovernedInference would block all of them.
+_migration_production_error = migration_production_error(
+    deployment_mode, migration_enabled
+)
+if _migration_production_error:
+    raise ValueError(_migration_production_error)
+
 # Optional Bedrock model ID override (cross-region inference profile, e.g.
 # us.anthropic.claude-sonnet-5). When unset, MODEL_ID is NOT injected into the
 # runtimes and each agent pattern falls back to its in-code DEFAULT_MODEL_ID —
@@ -338,7 +365,7 @@ if production_mode:
             ),
             (
                 "identity.mode",
-                idp_mode != "direct" or idp_type == "entra_id",
+                idp_mode != "direct" or idp_type in ("entra_id", "okta"),
             ),
             ("observability.transaction_search", enable_transaction_search),
             ("observability.alarms", enable_alarms),
@@ -356,6 +383,10 @@ if production_mode:
 use_long_term_memory = (
     cfg("use_long_term_memory", "USE_LONG_TERM_MEMORY", "false") == "true"
 )
+# Retrieval tuning read by shared/jwt_claims.py (memory_retrieval_plan) in the
+# strands patterns; an invalid value falls back to the default there.
+ltm_top_k = cfg("ltm_top_k", "LTM_TOP_K", "10")
+ltm_relevance_score = cfg("ltm_relevance_score", "LTM_RELEVANCE_SCORE", "0.3")
 memory_event_expiry_days = int(
     cfg("memory_event_expiry_days", "MEMORY_EVENT_EXPIRY_DAYS", "30")
 )
@@ -370,6 +401,9 @@ idp_config = {
     "client_id": cfg("idp_client_id", "IDP_CLIENT_ID", ""),
     "client_secret_name": cfg("idp_client_secret_name", "IDP_CLIENT_SECRET_NAME", ""),
     "issuer_url": cfg("idp_issuer_url", "IDP_ISSUER_URL", ""),
+    # Okta direct mode: authorization-server audience and the custom M2M scope.
+    "audience": cfg("idp_audience", "IDP_AUDIENCE", ""),
+    "m2m_scope": cfg("idp_m2m_scope", "IDP_M2M_SCOPE", ""),
 }
 
 # OAuth provider credentials (3LO). Secrets travel as Secrets Manager secret
@@ -408,12 +442,36 @@ cdk.Tags.of(app).add("ManagedBy", "CDK")
 cdk.Tags.of(app).add("DeploymentMode", deployment_mode)
 
 # ═══════════════════════════════════════════════════════════════
+# MULTI-ACCOUNT ROLE (federated strategy)
+# ═══════════════════════════════════════════════════════════════
+# The same platform.yaml deploys both sides: the account decides the role.
+#   platform account → shared services (auth, identity, gateway, security,
+#                      observability), no agent runtimes and so no VPC.
+#   workload account → agent runtimes + own memory + own credential provider
+#                      that exchanges the platform Cognito M2M credentials.
+# Trust is pure OAuth — verified live cross-account, docs/MULTI_ACCOUNT.md.
+federated_role = platform_config.federated_role(account) if platform_config else None
+is_fed_platform = federated_role == "platform"
+is_fed_workload = federated_role == "workload"
+fed = platform_config.deployment.federation if platform_config else None
+if is_fed_workload and not (fed and fed.is_complete):
+    raise ValueError(
+        "This account is a federated WORKLOAD account, but deployment.federation "
+        "is incomplete. The platform team provides gateway_url, issuer_url, "
+        "m2m_client_id, and m2m_client_secret_name (run `deploy.sh export` in the "
+        "platform account); the secret itself goes into THIS account's Secrets "
+        "Manager under that name."
+    )
+
+# ═══════════════════════════════════════════════════════════════
 # FOUNDATION LAYER
 # ═══════════════════════════════════════════════════════════════
 
 # ── Optional: Networking (VPC, subnets, endpoints) ──
 networking_stack = None
-if enable_networking:
+# The VPC only hosts agent runtimes, so a federated platform account (shared
+# services, no runtimes) gets none: no idle VPC or NAT gateways there.
+if enable_networking and not is_fed_platform:
     # security.vpc: create (with a CIDR, one NAT or one per AZ) or import a VPC.
     _vpc = (platform_config and platform_config.security.vpc) or VpcConfig()
     import boto3
@@ -484,28 +542,6 @@ if enable_security:
     )
 
 # ═══════════════════════════════════════════════════════════════
-# MULTI-ACCOUNT ROLE (federated strategy)
-# ═══════════════════════════════════════════════════════════════
-# The same platform.yaml deploys both sides: the account decides the role.
-#   platform account → shared services (auth, identity, gateway, security,
-#                      networking, observability), no agent runtimes.
-#   workload account → agent runtimes + own memory + own credential provider
-#                      that exchanges the platform Cognito M2M credentials.
-# Trust is pure OAuth — verified live cross-account, docs/MULTI_ACCOUNT.md.
-federated_role = platform_config.federated_role(account) if platform_config else None
-is_fed_platform = federated_role == "platform"
-is_fed_workload = federated_role == "workload"
-fed = platform_config.deployment.federation if platform_config else None
-if is_fed_workload and not (fed and fed.is_complete):
-    raise ValueError(
-        "This account is a federated WORKLOAD account, but deployment.federation "
-        "is incomplete. The platform team provides gateway_url, issuer_url, "
-        "m2m_client_id, and m2m_client_secret_name (run `deploy.sh export` in the "
-        "platform account); the secret itself goes into THIS account's Secrets "
-        "Manager under that name."
-    )
-
-# ═══════════════════════════════════════════════════════════════
 # IDENTITY LAYER
 # ═══════════════════════════════════════════════════════════════
 
@@ -553,8 +589,20 @@ if is_fed_workload:
     legacy_m2m_client_secret = None
     allowed_clients = [fed.m2m_client_id]
     if idp_mode == "direct":
-        allowed_clients, allowed_audience = [], [fed.m2m_client_id]
-        gateway_token_scopes = f"{fed.m2m_client_id}/.default"
+        allowed_clients = []
+        if idp_type == "okta":
+            # Okta: aud = the authorization server's audience, a custom scope.
+            if not (idp_config["audience"] and idp_config["m2m_scope"]):
+                raise ValueError(
+                    "Okta direct mode in a federated workload account requires "
+                    "identity.audience and identity.m2m_scope (the same values "
+                    "the platform account deployed with)"
+                )
+            allowed_audience = [idp_config["audience"]]
+            gateway_token_scopes = idp_config["m2m_scope"]
+        else:
+            allowed_audience = [fed.m2m_client_id]
+            gateway_token_scopes = f"{fed.m2m_client_id}/.default"
     elif retired_m2m_client_id:
         allowed_clients.append(retired_m2m_client_id)
 else:
@@ -579,8 +627,10 @@ else:
         else None
     )
     if auth_stack.is_direct:
-        allowed_clients, allowed_audience = [], [auth_stack.app_client_id]
-        gateway_token_scopes = f"{auth_stack.app_client_id}/.default"
+        # Entra: aud = the app's client id, scope <client_id>/.default.
+        # Okta: aud = the authorization server's audience, a custom scope.
+        allowed_clients, allowed_audience = [], [auth_stack.direct_audience]
+        gateway_token_scopes = auth_stack.direct_m2m_scope
     else:
         allowed_clients = [auth_stack.app_client_id, auth_stack.m2m_client_id]
         if retired_m2m_client_id:
@@ -650,6 +700,30 @@ if not is_fed_platform:
         memory_stack.add_dependency(security_stack)
 
 # ── Gateway (MCP gateway with Lambda tool targets) — platform side only ──
+# gateway.tools in platform.yaml decides the targets; without the file the
+# sample-tool default deploys exactly as before.
+if platform_config:
+    _tool_errors = gateway_tool_errors(platform_config.gateway.tools)
+    if _tool_errors:
+        raise ValueError("\n".join(_tool_errors))
+tool_configs = (
+    gateway_tool_configs(platform_config.gateway.tools, DEFAULT_TOOL_CONFIGS)
+    if platform_config
+    else DEFAULT_TOOL_CONFIGS
+)
+if not is_fed_workload:
+    # Cedar ENFORCE denies every tool without a permit; refuse in production,
+    # warn in workshop, and refuse ENFORCE with the engine disabled.
+    _cedar_errors, _cedar_warnings = cedar_findings(
+        enabled=enable_cedar,
+        mode=cedar_mode,
+        tool_names=[*tool_configs, *(["web-search"] if enable_web_search else [])],
+        production=production_mode,
+    )
+    for _warning in _cedar_warnings:
+        print(f"[WARN] {_warning}", file=sys.stderr)
+    if _cedar_errors:
+        raise ValueError("\n".join(_cedar_errors))
 gateway_stack = None
 if not is_fed_workload:
     gateway_stack = GatewayStack(
@@ -661,32 +735,7 @@ if not is_fed_workload:
         cognito_allowed_clients=allowed_clients,
         allowed_audience=allowed_audience,
         enable_web_search=enable_web_search,
-        tool_configs={
-            "sample-tool": {
-                "source_dir": "tools/sample_tool",
-                "env_vars": {},
-                "tool_schema": [
-                    {
-                        "Name": "text_analysis_tool",
-                        "Description": "Analyzes text to count words and find most frequent characters.",
-                        "InputSchema": {
-                            "Type": "object",
-                            "Properties": {
-                                "text": {
-                                    "Type": "string",
-                                    "Description": "Input text to analyze",
-                                },
-                                "N": {
-                                    "Type": "integer",
-                                    "Description": "Number of most frequent characters to return (default: 5)",
-                                },
-                            },
-                            "Required": ["text"],
-                        },
-                    },
-                ],
-            },
-        },
+        tool_configs=tool_configs,
         enable_egress_filter=enable_egress_filter,
         egress_pii_entities=platform_config.security.egress_pii_entities
         if platform_config
@@ -794,6 +843,7 @@ if not is_fed_platform and agent_pattern != "none":
         project_name=project,
         environment=env_name,
         component_name="orchestrator",
+        log_retention_days=log_retention_days,
         source_dir="agent-code",
         dockerfile_pattern=agent_pattern,
         runtime_type="orchestrator",
@@ -811,7 +861,6 @@ if not is_fed_platform and agent_pattern != "none":
         require_guardrails=require_guardrails,
         guardrail_floor=production_mode,
         retain_data=production_mode,
-        log_retention_days=log_retention_days,
         extra_env_vars={
             "GATEWAY_URL": gateway_url_for_runtimes,
             "GATEWAY_CREDENTIAL_PROVIDER_NAME": identity_stack.gateway_credential_provider_name,
@@ -822,8 +871,12 @@ if not is_fed_platform and agent_pattern != "none":
             # agent refuses the request rather than decoding it unverified.
             "COGNITO_ISSUER_URL": issuer_url,
             "COGNITO_ALLOWED_CLIENTS": ",".join(allowed_clients or allowed_audience),
-            "STACK_NAME": prefix,
-            "USE_LONG_TERM_MEMORY": str(use_long_term_memory).lower(),
+            # shared/jwt_claims.py memory_retrieval_plan: facts namespace + tuning.
+            "USE_LONG_TERM_MEMORY": "true" if use_long_term_memory else "false",
+            "LTM_TOP_K": ltm_top_k,
+            "LTM_RELEVANCE_SCORE": ltm_relevance_score,
+            # Only vars an agent reads belong here; tests/test_agent_env_contract.py
+            # fails on dead or missing ones.
             **model_env,
         },
         **migration_kwargs,
@@ -853,6 +906,7 @@ if enable_a2a and not is_fed_platform:
         project_name=project,
         environment=env_name,
         component_name="code-agent",
+        log_retention_days=log_retention_days,
         # Build context is agent-code/ (not the pattern dir): the A2A serving
         # helper lives in shared/, so the Dockerfile has to copy it.
         source_dir="agent-code",
@@ -865,7 +919,6 @@ if enable_a2a and not is_fed_platform:
         require_guardrails=require_guardrails,
         guardrail_floor=production_mode,
         retain_data=production_mode,
-        log_retention_days=log_retention_days,
         extra_env_vars=model_env,
         **runtime_network,
         env=cdk_env,
@@ -884,6 +937,7 @@ if enable_a2a and not is_fed_platform:
         project_name=project,
         environment=env_name,
         component_name="research-agent",
+        log_retention_days=log_retention_days,
         source_dir="agent-code",
         dockerfile_pattern="research-agent",
         runtime_type="a2a_agent",
@@ -895,7 +949,6 @@ if enable_a2a and not is_fed_platform:
         require_guardrails=require_guardrails,
         guardrail_floor=production_mode,
         retain_data=production_mode,
-        log_retention_days=log_retention_days,
         extra_env_vars={
             "GATEWAY_URL": gateway_url_for_runtimes,
             "GATEWAY_CREDENTIAL_PROVIDER_NAME": identity_stack.gateway_credential_provider_name,

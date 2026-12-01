@@ -116,12 +116,13 @@ def floor_violations(policy: dict[str, Any]) -> list[str]:
         for f in policy.get("ContentPolicyConfig", {}).get("FiltersConfig", [])
     }
     attack = filters.get("PROMPT_ATTACK", {})
+    # MEDIUM, not HIGH: HIGH blocked the benign "Health check: reply with one word." live.
     if (
-        attack.get("InputStrength") != "HIGH"
+        attack.get("InputStrength") not in ("MEDIUM", "HIGH")
         or attack.get("InputEnabled") is False
         or attack.get("InputAction", "BLOCK") != "BLOCK"
     ):
-        missing.append("a PROMPT_ATTACK filter at InputStrength HIGH")
+        missing.append("a PROMPT_ATTACK filter at InputStrength MEDIUM or higher")
     entities = {
         e.get("Type"): e
         for e in policy.get("SensitiveInformationPolicyConfig", {}).get(

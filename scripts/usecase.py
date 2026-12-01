@@ -7,7 +7,7 @@
 
     usecase.py new <name> [--owner X] [--summary "..."] [--requires a,b]
                           [--template DIR] [--manifest platform.yaml] [--dry-run]
-    usecase.py add <git-url|path> [--ref REF]
+    usecase.py add <git-url|path> [--ref REF] [--replace]
     usecase.py remove <name>
     usecase.py list
     usecase.py run <name> <verb> [args...]
@@ -435,6 +435,22 @@ def _first_errors(exc: ValidationError) -> str:
     )
 
 
+def _replace_refusal(dest: Path) -> str:
+    """Why --replace must not delete dest, or "" when it may: only a copy that an earlier
+    `add` made, never a folder this checkout ships or a clone someone works in."""
+    if (dest / ".git").exists():
+        return "it is a git clone, so update it with git instead"
+    tracked = subprocess.run(  # nosec B603 B607 — git with a fixed argv
+        ["git", "-C", str(dest.parent.parent), "ls-files", "--", str(dest)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if tracked.stdout.strip():
+        return "this checkout ships it, so --replace leaves it alone"
+    return ""
+
+
 def cmd_add(a: argparse.Namespace) -> int:
     root = Path(a.use_cases_dir) if a.use_cases_dir else USE_CASES_DIR
     manifest = Path(os.environ.get("PLATFORM_CONFIG") or a.manifest)
@@ -454,7 +470,10 @@ def cmd_add(a: argparse.Namespace) -> int:
             )
         dest = root / uc.name
         if dest.exists():
-            return _fail(f"use-cases/{uc.name}/ already exists; remove it first")
+            refusal = _replace_refusal(dest) if a.replace else "remove it first"
+            if refusal:
+                return _fail(f"use-cases/{uc.name}/ already exists; {refusal}")
+            shutil.rmtree(dest)
         shutil.copytree(
             src, dest, symlinks=True, ignore=shutil.ignore_patterns(*NOT_COPIED)
         )
@@ -602,6 +621,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     ad.add_argument("source", help="git URL, or a path to a repository or a folder")
     ad.add_argument("--ref", default="", help="branch, tag or commit to check out")
+    ad.add_argument(
+        "--replace",
+        action="store_true",
+        help="replace a copy an earlier add made, e.g. to move to a newer release",
+    )
     ad.set_defaults(fn=cmd_add)
     rm = sub.add_parser(
         "remove", help="delete use-cases/<name>/ and its links; not its deployment"

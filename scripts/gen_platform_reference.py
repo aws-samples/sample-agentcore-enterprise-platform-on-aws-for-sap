@@ -46,7 +46,7 @@ DESCRIPTIONS: dict[str, str] = {
     "layers": "Opt-in layers: name → that layer's own config block, passed to its `build()` and validated by the layer. Names must exist under `layers/`. A layer's stacks deploy after the core stacks and before any use case; a use case that lists `layer-<name>` in its manifest's `requires` fails at config load unless the layer is enabled here.",
     "use_cases": "Opt-in use cases: name → that use case's own config block, passed to its `build()` untouched (`{}` enables with defaults). Names must exist under `use-cases/`, so a typo is an error, not a silent no-op. Their stacks ride at the end of the footprint.",
     # deployment
-    "deployment.mode": "`workshop` keeps disposable lifecycle defaults. `production` retains stateful resources and fails validation unless enterprise identity, networking, audit, authorization, guardrails, model allow-listing and monitored alarms are all configured.",
+    "deployment.mode": "`workshop` keeps disposable lifecycle defaults. `production` retains stateful resources and fails validation unless enterprise identity, networking, audit, authorization, guardrails, model allow-listing and monitored alarms are all configured. This key is the source of truth: a `DEPLOYMENT_MODE` or `-c deployment_mode` value that differs from it stops the synth with an error, so a stray variable cannot downgrade production. Only `-c allow_mode_override=true` (context only, never an environment variable) forces the other mode, with a loud warning.",
     "deployment.strategy": "`centralized` puts everything in one account. `distributed` means each team deploys its own copy of this file. `federated` splits shared services (auth, gateway) into `platform_account` from agent runtimes in `workload_accounts`; the account you deploy into decides the role, the same file works in both.",
     "deployment.platform_account": "12-digit account this deployment may modify. Required for production and for centralized/distributed enterprise-IdP deployments; in a federated deployment it hosts the shared services.",
     "deployment.workload_accounts": "12-digit accounts that run agent runtimes in a `federated` deployment. Deploying a federated file from an account in neither list is a hard error.",
@@ -56,7 +56,9 @@ DESCRIPTIONS: dict[str, str] = {
     "deployment.federation.m2m_client_secret_name": "Secrets Manager NAME in the workload account holding the M2M client secret. The secret itself never goes in this file.",
     # identity
     "identity.idp": "Who authenticates users. `cognito` is self-contained; the others federate Cognito to your enterprise IdP (docs/ENTERPRISE_IDP.md).",
-    "identity.mode": "Who issues the tokens. `brokered`: Cognito issues them and the IdP only signs users in — works with no IdP at all. `direct`: the IdP issues them and no Cognito user pool is deployed; `entra_id` only, and the app registration needs a service principal and v2 access tokens (docs/ENTERPRISE_IDP.md, Direct mode).",
+    "identity.mode": "Who issues the tokens. When omitted it resolves per IdP: `direct` for `entra_id`, `brokered` for `cognito`, `okta` and `ping`; an omitted mode that resolves to `direct` warns, because a stack deployed earlier as brokered would switch (pin `mode: brokered` to keep it). `brokered`: Cognito issues them and the IdP only signs users in — works with no IdP at all. `direct`: the IdP issues them and no Cognito user pool is deployed; `entra_id` (the app registration needs a service principal and v2 access tokens) or `okta` (needs a custom authorization server, `audience` and `m2m_scope`), see docs/ENTERPRISE_IDP.md.",
+    "identity.audience": "Okta direct mode: the custom authorization server's Audience, the token `aud` the Gateway and Runtime pin. Required for `idp: okta` with `mode: direct`.",
+    "identity.m2m_scope": "Okta direct mode: a custom scope on that authorization server, requested with `client_credentials` for machine tokens (e.g. `agentcore.invoke`). Required for `idp: okta` with `mode: direct`.",
     "identity.tenant_id": "Entra ID tenant. Required when `idp: entra_id`.",
     "identity.client_id": "App registration / OIDC client id at your IdP.",
     "identity.issuer_url": "OIDC issuer of your IdP. Required for `okta` and `ping` (Entra derives it from the tenant).",
@@ -67,16 +69,18 @@ DESCRIPTIONS: dict[str, str] = {
     "identity.use_case_clients": "`direct` mode only. `{use case: {client: {client_id, client_secret_name}}}`: one IdP app registration for each client an enabled use case declares under `gateway_clients` in its manifest, no more and no fewer. Brokered mode creates those clients on the user pool; CloudFormation cannot create IdP app registrations, so in direct mode the operator creates them (client_credentials for the platform app's `.default`, so the Gateway's audience pin admits them) and the platform publishes them at the same `gateway/use-case-clients/<use case>/<client>/` parameters. The secret holds the client secret as a plain string. Under Cedar, a use case's statements tell these apps apart by the token's `azp`.",
     # agents
     "agents.pattern": "Which agent container the runtime stack builds (docs/ARCHITECTURE.md). `none` builds no orchestrator runtime, for a deployment whose use cases bring their own agent. Ignored for the image once `migration:` is set, but still exported so verify and invoke behave.",
-    "agents.model_id": "Amazon Bedrock model or cross-Region inference profile injected as `MODEL_ID` into every agent. Empty = each pattern's baked-in default.",
-    "agents.allowed_models": "Model allow-list. When set, the runtime roles' Amazon Bedrock IAM permissions are scoped to exactly these and `model_id` must be one of them (otherwise the containers' defaults would bypass the list). Empty = unrestricted, today's behaviour.",
+    "agents.model_id": "Amazon Bedrock model or cross-Region inference profile (`us.`/`eu.`/`apac.` geo or `global.`) injected as `MODEL_ID` into every agent. Empty = each pattern's baked-in default.",
+    "agents.allowed_models": "Model allow-list. When set, the runtime roles' Amazon Bedrock IAM permissions are scoped to exactly these and `model_id` must be one of them (otherwise the containers' defaults would bypass the list). A geo profile (`us.`/`eu.`/`apac.`) grants the profile plus its foundation model in every Region; a `global.` profile also grants the Region-less global foundation-model ARN (`arn:aws:bedrock:::foundation-model/…`) Amazon Bedrock authorizes global routing against. Empty = unrestricted, today's behaviour.",
     "agents.a2a": "Deploy the `code-agent` and `research-agent` sub-agent runtimes next to the orchestrator (A2A protocol).",
     "agents.orchestrator_runtime_generation": "Controlled replacement generation for the orchestrator AgentCore Runtime. Increase only when an existing runtime is unreadable or another immutable runtime property requires replacement; healthy A2A runtimes are unaffected.",
     "agents.memory.long_term": "Add the semantic long-term strategy to the AgentCore Memory store (fact extraction across sessions).",
     "agents.memory.strategies": "Which long-term strategies extract records from stored events. Unset keeps the historical set: `user_preference`, plus `semantic` when `long_term` is true. A list replaces that set and cannot be combined with `long_term`; each listed strategy gets a per-actor namespace (`summary` is per session too). `[]` is short-term memory only, for a use case whose events must not be extracted into records.",
     "agents.memory.event_expiry_days": "How long AgentCore Memory events remain available. Production requires an explicit bounded value and retains the Memory resource itself on stack deletion.",
+    "agents.memory.top_k": "Long-term retrieval: how many records to pull per query.",
+    "agents.memory.relevance_score": "Long-term retrieval: minimum relevance for a record to be returned.",
     # gateway
     "gateway.web_search": "Built-in web-search connector on the gateway. `auto` turns it on only in regions where the connector exists.",
-    "gateway.tools": "Lambda tool names the gateway exposes. Schema-validated today; the deployed list still comes from `tool_configs` in `app.py` (docs/modules/gateway.md).",
+    "gateway.tools": "Gateway targets the gateway stack deploys; omitted = the `sample-tool` Lambda default. A bare name is a Lambda tool: `sample-tool`, or a handler directory under `tools/` (dashes become underscores) with its `tool_spec.json`. A block has a `name` and a `type`: `lambda` (optional `source_dir`, `tool_spec`, `env_vars`) or `openapi` (`schema_path` to a local JSON/YAML spec inlined at synth, plus `credential_provider` with `type` `api_key` or `oauth`, the AgentCore Identity provider `arn` and, for OAuth only, `scopes`). See docs/GATEWAY_TARGETS.md.",
     "gateway.interceptor_extensions": "Use-case check modules the Gateway interceptor runs, in order, before the egress guardrail; the first refusal answers the call and the target is never invoked. Listing one creates the interceptor even with `security.egress_filter` off (REQUEST only then), and publishes `gateway/interceptor-role-arn` so the use case can grant that role its own tables. Each entry: `path`, a package directory relative to the repo root exposing `check(body, headers)` that returns `None` to allow or a reason string to refuse (anything else refuses; nothing it returns or mutates is forwarded); `target_prefixes`, the target names it governs (it never sees another use case's calls, and fails closed only for its own); `request_headers`, whether this check alone receives the request headers, which are never scanned, logged or forwarded (CONTRIBUTING_USE_CASES.md).",
     "gateway.people.enabled": "A second Gateway for people signed in as themselves from a remote MCP client, apart from the agent Gateway; off by default, and on, the `people-gateway` stack (docs/modules/gateway.md#people-gateway). It creates the people Gateway: its custom JWT authorizer admits only `remote_clients`; the resource server named its URL (scope `people`) binds their tokens to it; the people interceptor verifies each request's token again and hands every target the verified `caller` (`sub`, `username`, `client`, `client_id`, `groups`) in place of anything the client sent, never the token. Publishes `people-gateway/{url,id,role-arn}` for a use case's own people targets. Needs at least one remote client, or `issuer`; remote clients need `identity.mode: brokered`. Cedar is not required: the people Gateway carries only people targets.",
     "gateway.people.remote_clients": "The clients people sign in through (Cognito authorization code, one person per token). Each entry: `name`, `quick` (AWS Quick) or `copilot-studio`; `regions` for `quick`, the Regions people use Quick from (the callback is `https://<region>.quicksight.aws.amazon.com/sn/oauthcallback`); `callbacks` for `copilot-studio`, each connector's redirect under `https://global.consent.azure-apim.net/redirect/` (the bare URL until the connector exists); `allow_in_production`, which `deployment.mode: production` requires. Each gets an app client (a secret that never leaves Cognito, 15-minute access tokens, 8-hour refresh tokens with rotation, revocation on) and its managed-login style, and is published at `people-gateway/remote-clients/<name>/client-id`. The agent Gateway admits none of them.",
@@ -102,14 +106,14 @@ DESCRIPTIONS: dict[str, str] = {
     "security.cloudtrail_alerting": "The `security` stack: a CloudTrail trail plus alerting. Needed for `traceability` to fire at all.",
     "security.resource_policies": "In-account-only resource policy on the Memory store, with an org deny guard. Needs `org_id`.",
     "security.egress_filter": "An Amazon Bedrock Guardrail plus an interceptor Lambda on the gateway, over every tool call's arguments and response: it masks the `ANONYMIZE` entities and refuses a call or response carrying a `BLOCK` one whole (docs/SECURITY_CONTROLS.md).",
-    "security.egress_pii_entities": "Per-entity PII actions on the egress guardrail (`BLOCK`, `ANONYMIZE`, or `NONE` to detect only), over the artifact's own: NAME, ADDRESS, EMAIL and PHONE anonymized, SSNs and card numbers blocked. Keys are Amazon Bedrock Guardrails personally identifiable information (PII) entity types. Under `production`, `US_SOCIAL_SECURITY_NUMBER`, `CREDIT_DEBIT_CARD_NUMBER`, `AWS_ACCESS_KEY` and `AWS_SECRET_KEY` always block, here and in every runtime's baseline guardrail, and validation refuses a lower action. Example: `{NAME: NONE, ADDRESS: NONE}` keeps supplier names and addresses intact in tool traffic.",
+    "security.egress_pii_entities": "Per-entity PII actions on the egress guardrail (`BLOCK`, `ANONYMIZE`, or `NONE` to detect only), over the artifact's own: NAME, ADDRESS, EMAIL and PHONE anonymized, SSNs and card numbers blocked. Keys are Amazon Bedrock Guardrails personally identifiable information (PII) entity types. Under `production`, `US_SOCIAL_SECURITY_NUMBER` and `CREDIT_DEBIT_CARD_NUMBER` always block, here and in every runtime's baseline guardrail, and validation refuses a lower action. `AWS_ACCESS_KEY` and `AWS_SECRET_KEY` block only in a runtime's model output, not here (docs/SECURITY_CONTROLS.md). Example: `{NAME: NONE, ADDRESS: NONE}` keeps supplier names and addresses intact in tool traffic.",
     "security.egress_unscanned_responses": "Tools whose responses the egress guardrail does not scan, each `<target>___<tool>` or a prefix of one that names its target in full (`<target>___` covers every tool on it). Their requests are still scanned. List only tools that return content this deployment authored, such as its own SOPs and their search, never SAP or other external data: the SAP layer refuses an entry on an SAP target. Use it when the Amazon Bedrock Guardrails detector misreads authored content, such as a general ledger (G/L) account number that it reads as a card number.",
     "security.egress_request_action": "What the egress guardrail does to a tool-call request it would rewrite: `mask` (default) substitutes the anonymized text and forwards it, `block` refuses the call instead. Use `block` when a use case's checks approve the request body, so the target never receives a body other than the one approved. Responses are always masked.",
     "security.require_guardrails": "IAM-denies Amazon Bedrock inference without a Guardrail on the runtime roles, creates a baseline guardrail per runtime and injects it into the agents. Incompatible with the `claude-sdk-*` patterns, which cannot attach one.",
     "security.cedar.enabled": "Cedar policy engine on the gateway (tool-level authorization).",
     "security.cedar.mode": "`LOG_ONLY` records decisions without enforcing them. Change to `ENFORCE` only after you read the logs of real traffic. With more than one use case enabled, `deploy.sh design` and the synth warn while Cedar is off or `LOG_ONLY`: one use case's Gateway clients can then call another's tools that only Cedar protects.",
     "security.traceability": "SNS + EventBridge alerts on sensitive API calls. Requires `cloudtrail_alerting`, the rule only matches CloudTrail management events.",
-    "security.org_id": "AWS Organizations id (`o-…`) the VPC endpoint and Memory policies are scoped to. Empty is fine (deploy.sh prompts); a placeholder is rejected.",
+    "security.org_id": "AWS Organizations id (`o-…`) the VPC endpoint and Memory policies are scoped to. Required when `resource_policies` is on: an empty value fails validation unless `ORG_ID` is exported or saved in workshop.env (deploy.sh prompts for it). A placeholder such as `o-xxxxxxxxxx` is rejected.",
     # observability
     "observability.transaction_search": "Configure CloudWatch Transaction Search so runtime traces are searchable. Account-scoped, not per stack.",
     "observability.alarms": "CloudWatch alarms per deployed resource, an SNS ops topic and the platform dashboard.",
@@ -202,6 +206,8 @@ ENV: dict[str, str] = {
     "identity.issuer_url": "IDP_ISSUER_URL",
     "identity.client_secret_name": "IDP_CLIENT_SECRET_NAME",
     "identity.self_sign_up": "SELF_SIGN_UP",
+    "identity.audience": "IDP_AUDIENCE",
+    "identity.m2m_scope": "IDP_M2M_SCOPE",
     "agents.pattern": "AGENT_PATTERN",
     "agents.model_id": "MODEL_ID",
     "agents.allowed_models": "ALLOWED_MODELS",
@@ -209,6 +215,8 @@ ENV: dict[str, str] = {
     "agents.orchestrator_runtime_generation": "ORCHESTRATOR_RUNTIME_GENERATION",
     "agents.memory.long_term": "USE_LONG_TERM_MEMORY",
     "agents.memory.event_expiry_days": "MEMORY_EVENT_EXPIRY_DAYS",
+    "agents.memory.top_k": "LTM_TOP_K",
+    "agents.memory.relevance_score": "LTM_RELEVANCE_SCORE",
     "gateway.web_search": "ENABLE_WEB_SEARCH",
     "security.networking": "ENABLE_NETWORKING",
     "security.cloudtrail_alerting": "ENABLE_SECURITY",
@@ -269,12 +277,16 @@ _FULL = {
     },
     "identity": {
         "idp": "entra_id",
+        "mode": "brokered",
         # Real-shaped values: the placeholder rules (feat/design-placeholders)
         # refuse sentinels, and this fixture must keep validating after they land.
         "tenant_id": "3f2b1c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
         "client_id": "9a8b7c6d-1234-4abc-9def-000111222333",
         "issuer_url": "https://login.microsoftonline.com/3f2b1c4d/v2.0",
         "client_secret_name": "agentcore/idp-client-secret",
+        # Only consumed by Okta direct mode, but set here so to_env emits them.
+        "audience": "api://agentcore",
+        "m2m_scope": "agentcore.invoke",
     },
     "agents": {
         "model_id": "us.anthropic.claude-sonnet-4-6",
@@ -327,7 +339,9 @@ def _unwrap_optional(t: object) -> tuple[object, bool]:
 def _type_str(t: object, field) -> str:
     t, optional = _unwrap_optional(t)
     origin = typing.get_origin(t)
-    if origin is typing.Literal:
+    if origin in (typing.Union, types.UnionType):
+        out = " or ".join(_type_str(a, None) for a in typing.get_args(t))
+    elif origin is typing.Literal:
         out = "one of: " + ", ".join(f"`{a}`" for a in typing.get_args(t))
     elif origin is list:
         out = f"list of {_type_str(typing.get_args(t)[0], None)}"

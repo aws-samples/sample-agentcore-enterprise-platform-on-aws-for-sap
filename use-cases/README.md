@@ -44,10 +44,23 @@ steps.
 `hello-platform/` is the reference use case. `_template/` is what `usecase new` copies.
 The rules for contributing one are in `CONTRIBUTING_USE_CASES.md`.
 
+## Catalog
+
+Some use cases live in their own repositories. `catalog.yaml` lists each one, with its
+repository and the release tested against this platform.
+[Install a sample use case](../README.md#install-a-sample-use-case) gives the command for each
+one and the steps after it. A use-case repository links to this page for the other use cases,
+so adding one to the catalog is the only change a new use case needs here.
+
+<!-- use-cases:begin catalog -->
+| Use case | What it does | Repository |
+|---|---|---|
+| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the operator console and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
+<!-- use-cases:end -->
+
 The use cases in this checkout that list their pages (`docs:` in `manifest.yaml`):
 
-<!-- use-cases:begin -->
-- [SAP exception handling](business-operations/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+<!-- use-cases:begin included -->
 - [Claude Code and Cowork on Amazon Bedrock](claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->

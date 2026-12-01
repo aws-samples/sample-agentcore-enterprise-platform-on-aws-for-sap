@@ -23,12 +23,19 @@ of the request body (and the headers, only if it declared it needs them), and an
 returns other than None (allow) or a reason string (refuse) refuses the call and is otherwise
 discarded. An extension that raises, or failed to load, refuses calls to its own targets only.
 
-Each call logs one line: the point, method, tool, request id, verdict and reason. Never the
-body, its arguments or the headers, because they hold what the guardrail exists to mask.
+A refusal or a guardrail block answers in place of the real payload, in a shape valid for the
+call's method: tools/call (or a call whose method cannot be read) gets a tool result flagged
+isError; any other method gets a JSON-RPC error (code -32000), because an isError result
+lacks the fields those methods require (e.g. tools/list "tools").
 
-NOTE: the exact nested shape of gatewayRequest/gatewayResponse depends on the target type and
-is treated generically here (all string leaves are scanned). Validate against live Gateway
-traces before relying on it in production; the guardrail logic itself is target-agnostic.
+The body may arrive as a parsed map or as a JSON string. It is parsed for the checks and the
+scan, and returned in the type it arrived in, unchanged unless masked.
+
+Each call logs one verdict line (point, method, tool, request id, verdict and reason) and one
+shape line (method, body type, allow-listed key names, tool count). Never the body, its
+arguments or the headers, because they hold what the guardrail exists to mask. A
+client-chosen method, tool name or id is logged only when short and printable, so it can
+neither forge a log line nor carry payload into the log.
 """
 
 import copy
@@ -36,15 +43,45 @@ import importlib
 import json
 import logging
 import os
+import re
 
 import boto3
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-_GUARDRAIL_ID = os.environ.get("GUARDRAIL_ID", "")
-_GUARDRAIL_VERSION = os.environ.get("GUARDRAIL_VERSION", "DRAFT")
 _OUTPUT_VERSION = "1.0"
+
+
+def _pinned_guardrail() -> tuple[str, str]:
+    """Return (id, version) of the published, pinned guardrail, or fail closed.
+
+    Same rule as the agents: no fallback to DRAFT. DRAFT needs
+    GUARDRAIL_ALLOW_DRAFT=true (workshop only), which is ignored when
+    ENVIRONMENT is prod. A guardrail id without a usable version fails the cold
+    start, so no traffic passes the interceptor unscanned. No id at all is an
+    interceptor that runs only extensions (no egress filter), and scans nothing.
+    """
+    guardrail_id = os.environ.get("GUARDRAIL_ID", "").strip()
+    if not guardrail_id:
+        return "", ""
+    version = os.environ.get("GUARDRAIL_VERSION", "").strip()
+    environment = os.environ.get("ENVIRONMENT", "").strip().lower()
+    allow_draft = (
+        environment not in ("prod", "production")
+        and os.environ.get("GUARDRAIL_ALLOW_DRAFT", "").lower() == "true"
+    )
+    if not version or (version.upper() == "DRAFT" and not allow_draft):
+        raise RuntimeError(
+            "GUARDRAIL_VERSION is not a published version "
+            f"(got {version!r}); DRAFT needs GUARDRAIL_ALLOW_DRAFT=true, which is "
+            "workshop only and ignored when ENVIRONMENT is prod"
+        )
+    return guardrail_id, version
+
+
+# Resolved once at cold start; every ApplyGuardrail call uses this same pin.
+_GUARDRAIL_ID, _GUARDRAIL_VERSION = _pinned_guardrail()
 # security.egress_unscanned_responses: tools whose responses are content this deployment
 # authored, not scanned. Their requests are.
 _SKIP_TOOLS = tuple(json.loads(os.environ.get("EGRESS_SKIP_TOOLS", "[]")))
@@ -73,14 +110,53 @@ def _load_extensions() -> list[tuple[dict, object]]:
 _EXTENSIONS = _load_extensions()
 
 
+_BLOCKED_ERROR_CODE = -32000
+_MAX_LOGGED_ID_LEN = 64
+_MAX_LOGGED_TOOL_LEN = 128
+_SAFE_NAME_RE = re.compile(r"[A-Za-z0-9._:/-]+")
+_METHOD_RE = re.compile(r"[A-Za-z_]{1,32}(?:/[A-Za-z_]{1,32}){0,3}")
+# Only protocol key names are logged; any other key is counted, never named.
+_LOGGABLE_KEYS = frozenset(
+    {
+        "jsonrpc",
+        "id",
+        "method",
+        "params",
+        "result",
+        "error",
+        "tools",
+        "nextCursor",
+        "content",
+        "structuredContent",
+        "isError",
+        "_meta",
+    }
+)
+
+
+def _size(value) -> int:
+    return 0 if value is None else len(json.dumps(value, default=str))
+
+
+def _loggable(value, limit: int = _MAX_LOGGED_ID_LEN, pattern=_SAFE_NAME_RE):
+    """A client-chosen value as logged: None, an int, or a short printable string as
+    is; anything else only by type and size. A newline or control character in a
+    client-chosen id would otherwise forge log lines."""
+    if value is None or (isinstance(value, int) and not isinstance(value, bool)):
+        return value
+    if isinstance(value, str) and len(value) <= limit and pattern.fullmatch(value):
+        return value
+    return f"<{type(value).__name__} len={_size(value)}>"
+
+
 def _log_verdict(point: str, body, verdict: str, reason: str | None = None) -> None:
     body = body if isinstance(body, dict) else {}
     params = body.get("params") if isinstance(body.get("params"), dict) else {}
     line = {
         "point": point,
-        "method": body.get("method"),
-        "tool": params.get("name"),
-        "request_id": body.get("id"),
+        "method": _loggable(body.get("method"), pattern=_METHOD_RE),
+        "tool": _loggable(params.get("name"), _MAX_LOGGED_TOOL_LEN),
+        "request_id": _loggable(body.get("id")),
         "verdict": verdict,
         "reason": reason,
     }
@@ -88,34 +164,89 @@ def _log_verdict(point: str, body, verdict: str, reason: str | None = None) -> N
     logger.log(level, "interceptor %s", json.dumps(line, default=str))
 
 
-def _refusal(request_id, reason: str) -> dict:
-    """Answer the call at REQUEST time with a tool error, so the target is never called."""
+def _loggable_keys(node) -> str:
+    """Allow-listed key names of a dict; other keys only as a count."""
+    if not isinstance(node, dict):
+        return "-"
+    known = sorted(k for k in node if k in _LOGGABLE_KEYS)
+    other = len(node) - len(known)
+    if other:
+        known.append(f"<other:{other}>")
+    return ",".join(known) or "-"
+
+
+def _log_shape(point, context, method, raw, parsed, streaming=False):
+    """Log non-payload shape metadata only; never names, descriptions or content."""
+    result = parsed.get("result") if isinstance(parsed, dict) else None
+    tools = result.get("tools") if isinstance(result, dict) else None
+    logger.info(
+        "egress interceptor shape point=%s request_id=%s method=%s body_type=%s "
+        "body_keys=%s result_keys=%s tools=%s streaming=%s",
+        point,
+        getattr(context, "aws_request_id", "-"),
+        _loggable(method, pattern=_METHOD_RE) or "-",
+        type(raw).__name__,
+        _loggable_keys(parsed),
+        _loggable_keys(result),
+        len(tools) if isinstance(tools, list) else "-",
+        bool(streaming),
+    )
+
+
+def _parse_body(body):
+    """Return (parsed, was_string). A body that is not JSON text is returned as is."""
+    if isinstance(body, (str, bytes)):
+        try:
+            return json.loads(body), True
+        except ValueError:
+            return body, False
+    return body, False
+
+
+def _restore_body(raw, parsed, masked, was_string):
+    """Return the original body when unchanged, else the masked body in its type."""
+    if masked == parsed:
+        return raw
+    return json.dumps(masked) if was_string else masked
+
+
+def _method(body):
+    """JSON-RPC method of a request body, or None."""
+    if isinstance(body, dict) and isinstance(body.get("method"), str):
+        return body["method"]
+    return None
+
+
+def _refusal(request_id, reason: str, method=None) -> dict:
+    """Answer in place of the target (at REQUEST time, so it is never called) or of its
+    answer. A tools/call, or a call whose method is unknown, gets a tool error; any other
+    method gets a JSON-RPC error, since an isError result lacks its required fields."""
+    text = f"Refused by the Gateway: {reason}"
+    if method is None or method == "tools/call":
+        body = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "result": {"isError": True, "content": [{"type": "text", "text": text}]},
+        }
+    else:
+        body = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {"code": _BLOCKED_ERROR_CODE, "message": text},
+        }
     return {
         "interceptorOutputVersion": _OUTPUT_VERSION,
-        "mcp": {
-            "transformedGatewayResponse": {
-                "statusCode": 200,
-                "body": {
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {
-                        "isError": True,
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": f"Refused by the Gateway: {reason}",
-                            }
-                        ],
-                    },
-                },
-            }
-        },
+        "mcp": {"transformedGatewayResponse": {"statusCode": 200, "body": body}},
     }
 
 
-def _run_extensions(request: dict):
-    """A refusal response from the first extension that refuses, else None."""
-    body = request.get("body") or {}
+def _run_extensions(request: dict, body=None):
+    """A refusal response from the first extension that refuses, else None.
+    `body` is the request's body, parsed; by default, the request's own."""
+    if body is None:
+        body = _parse_body(request.get("body"))[0]
+    if body is None:
+        body = {}
     if not _EXTENSIONS:
         return None
     # A batch array or a non-object params names no single target, so no extension
@@ -311,12 +442,24 @@ def _unscanned(exc: Exception) -> str:
     return f"the egress guardrail could not be applied: {type(exc).__name__}"
 
 
-def _blocked_response(point: str, body, reason: str):
-    """Answer with a tool error instead of the real request/response. At REQUEST this is
-    the same answer an extension's refusal gives, so the target is never called."""
+def _rpc_id(*bodies):
+    """JSON-RPC id of the first body that carries one."""
+    for body in bodies:
+        if isinstance(body, dict) and "id" in body:
+            return body["id"]
+    return None
+
+
+def _blocked_response(point: str, body, reason: str, request_body):
+    """Answer with a refusal instead of the real request/response. At REQUEST this is
+    the same answer an extension's refusal gives, so the target is never called. Its
+    shape follows the method of `request_body`, the call being answered."""
     _log_verdict(point, body, "blocked", reason)
-    request_id = body.get("id") if isinstance(body, dict) else None
-    return _refusal(request_id, "blocked by the egress guardrail")
+    return _refusal(
+        _rpc_id(body, request_body),
+        "blocked by the egress guardrail",
+        _method(request_body),
+    )
 
 
 def _response_out(response, body) -> dict:
@@ -329,28 +472,24 @@ def _response_out(response, body) -> dict:
     return {"statusCode": status, "body": body}
 
 
-def _skipped_tool(mcp: dict) -> str | None:
-    """The tool the answered call names, when its response is not scanned."""
+def _request_body(mcp: dict):
+    """The parsed body of the request a RESPONSE event carries, or None."""
     request = mcp.get("gatewayRequest")
-    body = request.get("body") if isinstance(request, dict) else None
-    params = body.get("params") if isinstance(body, dict) else None
+    raw = request.get("body") if isinstance(request, dict) else None
+    return _parse_body(raw)[0]
+
+
+def _skipped_tool(request_body) -> str | None:
+    """The tool the answered call names, when its response is not scanned."""
+    params = request_body.get("params") if isinstance(request_body, dict) else None
     name = params.get("name") if isinstance(params, dict) else None
     if _SKIP_TOOLS and isinstance(name, str) and name.startswith(_SKIP_TOOLS):
         return name
     return None
 
 
-def _is_tool_list(mcp: dict) -> bool:
-    """Whether the answered call was `tools/list`, read from the request the RESPONSE
-    event carries. A response alone cannot say: any target may put a `tools` key in
-    a tool call's result, and that answer must be scanned."""
-    request = mcp.get("gatewayRequest")
-    body = request.get("body") if isinstance(request, dict) else None
-    return isinstance(body, dict) and body.get("method") == "tools/list"
-
-
 def _is_tool_call(body) -> bool:
-    return isinstance(body, dict) and body.get("method") == "tools/call"
+    return _method(body) == "tools/call"
 
 
 def _unknown_method(mcp: dict):
@@ -361,73 +500,94 @@ def _unknown_method(mcp: dict):
     return None
 
 
+def _intercept_request(request: dict, context) -> dict:
+    raw = request.get("body")
+    body, was_string = _parse_body(raw)
+    _log_shape("REQUEST", context, _method(body), raw, body)
+    refusal = _run_extensions(request, body)
+    if refusal is not None:
+        return refusal
+    # Forward the body alone. The live request also carries path,
+    # httpMethod, a null context and (for extensions) the headers, and the
+    # Gateway rejects a transformed request that echoes them ("Received
+    # invalid response from interceptor"). Headers are never scanned.
+    try:
+        masked = _mask_tree(body, "INPUT")
+        if _REQUEST_ACTION == "block" and _is_tool_call(body) and masked != body:
+            _log_verdict("REQUEST", body, "refused", "request would be rewritten")
+            return _refusal(
+                body.get("id"),
+                "the egress guardrail would rewrite this request, and a request "
+                "is refused rather than rewritten",
+            )
+        transformed = {"body": _restore_body(raw, body, masked, was_string)}
+    except GuardrailBlocked as exc:
+        return _blocked_response("REQUEST", body, str(exc), body)
+    except Exception as exc:  # noqa: BLE001 - an unscanned call never goes through
+        return _blocked_response("REQUEST", body, _unscanned(exc), body)
+    _log_verdict("REQUEST", body, "allowed")
+    return {
+        "interceptorOutputVersion": _OUTPUT_VERSION,
+        "mcp": {"transformedGatewayRequest": transformed},
+    }
+
+
+def _intercept_response(mcp: dict, context) -> dict:
+    response = mcp["gatewayResponse"]
+    raw = response.get("body")
+    body, was_string = _parse_body(raw)
+    request_body = _request_body(mcp)
+    streaming = response.get("isStreamingResponse", mcp.get("isStreamingResponse"))
+    _log_shape("RESPONSE", context, _method(request_body), raw, body, streaming)
+    # A tool list is the targets' own definitions, not data, and scanning it
+    # costs one ApplyGuardrail call per string leaf: hundreds per SAP target.
+    # Whether the answered call was `tools/list` is read from the request the
+    # RESPONSE event carries. A response alone cannot say: any target may put a
+    # `tools` key in a tool call's result, and that answer must be scanned.
+    result = body.get("result") if isinstance(body, dict) else None
+    skipped = _skipped_tool(request_body)
+    if skipped or (_method(request_body) == "tools/list" and isinstance(result, dict)):
+        reason = f"egress_unscanned_responses: {skipped}" if skipped else None
+        _log_verdict("RESPONSE", body, "passthrough", reason)
+        return {
+            "interceptorOutputVersion": _OUTPUT_VERSION,
+            "mcp": {"transformedGatewayResponse": _response_out(response, raw)},
+        }
+    try:
+        # The body only: the headers carry the caller's bearer token.
+        masked = _mask_tree(body, "OUTPUT")
+        transformed = _response_out(
+            response, _restore_body(raw, body, masked, was_string)
+        )
+    except GuardrailBlocked as exc:
+        return _blocked_response("RESPONSE", body, str(exc), request_body)
+    except Exception as exc:  # noqa: BLE001 - an unscanned answer never goes back
+        return _blocked_response("RESPONSE", body, _unscanned(exc), request_body)
+    _log_verdict("RESPONSE", body, "allowed")
+    return {
+        "interceptorOutputVersion": _OUTPUT_VERSION,
+        "mcp": {"transformedGatewayResponse": transformed},
+    }
+
+
 def handler(event, context):
-    mcp = event.get("mcp", {}) or {}
+    mcp = (event or {}).get("mcp") or {}
 
     # A RESPONSE event carries the request too, and a live REQUEST event carries a
-    # `gatewayResponse` key as well (seen live), so only a response with a body is a
-    # RESPONSE. Anything else that has a request is a REQUEST: the checks run, failing
-    # closed, rather than a request passing as a response unchecked.
+    # `gatewayResponse` key as well, often null (seen live), so only a response with a
+    # body is a RESPONSE. Anything else that has a request is a REQUEST: the checks run,
+    # failing closed, rather than a request passing as a response unchecked. Treating a
+    # null `gatewayResponse` as a response returned an empty body, which the Gateway
+    # sends straight back, so tools/list came back with no tools.
     gateway_response = mcp.get("gatewayResponse")
     is_response = (
         isinstance(gateway_response, dict) and gateway_response.get("body") is not None
     )
     if "gatewayRequest" in mcp and not is_response:
         request = mcp["gatewayRequest"]
-        body = request.get("body")
-        refusal = _run_extensions(request)
-        if refusal is not None:
-            return refusal
-        # Forward the body alone. The live request also carries path,
-        # httpMethod, a null context and (for extensions) the headers, and the
-        # Gateway rejects a transformed request that echoes them ("Received
-        # invalid response from interceptor"). Headers are never scanned.
-        try:
-            masked = _mask_tree(body, "INPUT")
-            if _REQUEST_ACTION == "block" and _is_tool_call(body) and masked != body:
-                _log_verdict("REQUEST", body, "refused", "request would be rewritten")
-                return _refusal(
-                    body.get("id"),
-                    "the egress guardrail would rewrite this request, and a request "
-                    "is refused rather than rewritten",
-                )
-            transformed = {"body": masked}
-        except GuardrailBlocked as exc:
-            return _blocked_response("REQUEST", body, str(exc))
-        except Exception as exc:  # noqa: BLE001 - an unscanned call never goes through
-            return _blocked_response("REQUEST", body, _unscanned(exc))
-        _log_verdict("REQUEST", body, "allowed")
-        return {
-            "interceptorOutputVersion": _OUTPUT_VERSION,
-            "mcp": {"transformedGatewayRequest": transformed},
-        }
-
+        return _intercept_request(request if isinstance(request, dict) else {}, context)
     if is_response:
-        response = mcp["gatewayResponse"]
-        body = response.get("body") if isinstance(response, dict) else None
-        # A tool list is the targets' own definitions, not data, and scanning it
-        # costs one ApplyGuardrail call per string leaf: hundreds per SAP target.
-        result = body.get("result") if isinstance(body, dict) else None
-        skipped = _skipped_tool(mcp)
-        if skipped or (_is_tool_list(mcp) and isinstance(result, dict)):
-            reason = f"egress_unscanned_responses: {skipped}" if skipped else None
-            _log_verdict("RESPONSE", body, "passthrough", reason)
-            return {
-                "interceptorOutputVersion": _OUTPUT_VERSION,
-                "mcp": {"transformedGatewayResponse": _response_out(response, body)},
-            }
-        try:
-            # The body only: the headers carry the caller's bearer token.
-            transformed = _response_out(response, _mask_tree(body, "OUTPUT"))
-        except GuardrailBlocked as exc:
-            return _blocked_response("RESPONSE", body, str(exc))
-        except Exception as exc:  # noqa: BLE001 - an unscanned answer never goes back
-            return _blocked_response("RESPONSE", body, _unscanned(exc))
-        _log_verdict("RESPONSE", body, "allowed")
-        return {
-            "interceptorOutputVersion": _OUTPUT_VERSION,
-            "mcp": {"transformedGatewayResponse": transformed},
-        }
+        return _intercept_response(mcp, context)
 
     # Unknown interception payload. With a guardrail configured it passes only when it
     # names a method other than tools/call: a call that cannot be read cannot be

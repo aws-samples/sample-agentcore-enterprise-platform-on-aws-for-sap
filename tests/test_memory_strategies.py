@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""agents.memory.strategies: unset is the historical set, a list replaces it."""
+"""agents.memory.strategies: unset is the default set, a list replaces it."""
 
 import aws_cdk as cdk
 import pytest
@@ -22,21 +22,21 @@ def strategies(**kwargs) -> list:
     return memory["Properties"]["MemoryStrategies"]
 
 
-def test_unset_keeps_the_historical_literals():
-    # An existing deployment must synthesize the same Memory it already has.
+def test_unset_keeps_the_default_strategies_per_actor():
+    # The default names stay; the namespaces are per actor, never shared.
     assert strategies(use_long_term_memory=True) == [
         {
             "SemanticMemoryStrategy": {
                 "Name": "p_dev_memory_semantic",
                 "Description": "Semantic fact extraction and override strategy",
-                "Namespaces": ["AGENT_ID"],
+                "Namespaces": ["/users/{actorId}/facts"],
             }
         },
         {
             "UserPreferenceMemoryStrategy": {
                 "Name": "p_dev_memory_user_pref",
                 "Description": "User preference tracking strategy",
-                "Namespaces": ["USER_ID"],
+                "Namespaces": ["/users/{actorId}/preferences"],
             }
         },
     ]

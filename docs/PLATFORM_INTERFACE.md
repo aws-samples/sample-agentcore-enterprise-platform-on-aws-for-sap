@@ -108,18 +108,20 @@ Build it as one of your `uc-` stacks:
 from stacks.runtime_stack import RuntimeStack
 
 rt = RuntimeStack(
-    app, f"{ctx.prefix}-uc-<name>-runtime",
-    project_name=ctx.project, environment=ctx.environment,
+    app,
+    f"{ctx.prefix}-uc-<name>-runtime",
+    project_name=ctx.project,
+    environment=ctx.environment,
     component_name="<name>-agent",
-    source_dir="use-cases/<name>/agent",   # its own Dockerfile, the whole build context
-    protocol="AGUI",                         # HTTP, MCP, A2A or AGUI
-    cognito_allowed_clients=[...],           # your own clients
+    source_dir="use-cases/<name>/agent",  # its own Dockerfile, the whole build context
+    protocol="AGUI",  # HTTP, MCP, A2A or AGUI
+    cognito_allowed_clients=[...],  # your own clients
     extra_request_headers=["X-Amzn-Bedrock-AgentCore-Runtime-Custom-<Name>"],
     extra_env_vars={...},
     **ctx.runtime_kwargs(),
     env=ctx.cdk_env,
 )
-rt.runtime_role.add_to_policy(...)   # grants on your own tables and buckets
+rt.runtime_role.add_to_policy(...)  # grants on your own tables and buckets
 ```
 
 `credential_provider_names` lists the token-vault providers the runtime may get
@@ -138,7 +140,7 @@ its own. The `DenyUngovernedInference` statement stays in both cases.
 With `guardrail_floor`, the synth fails unless the policy keeps the platform's
 minimum settings:
 
-- a `PROMPT_ATTACK` filter at `InputStrength: HIGH`;
+- a `PROMPT_ATTACK` filter at `InputStrength: MEDIUM` or `HIGH`;
 - `US_SOCIAL_SECURITY_NUMBER` and `CREDIT_DEBIT_CARD_NUMBER` at `BLOCK`;
 - `AWS_ACCESS_KEY` and `AWS_SECRET_KEY` at `BLOCK` on the model's output
   (`guardrail_policy.output_only_block`).

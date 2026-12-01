@@ -8,14 +8,14 @@ work that your team already does by hand. It deploys into your own AWS account.
 Each included use case is an example of that work. All of them are optional:
 
 <!-- use-cases:begin -->
-- [SAP exception handling](../../use-cases/business-operations/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
 
 ## The three parts
 
-![The three parts in your AWS account: the platform (the Enterprise Agentic AI Platform Accelerator, on Amazon Bedrock AgentCore) at the bottom, the SAP layer above it with its SAP access claim check, and use cases on top. Two included, optional examples sit in dashed boxes: SAP exception handling, the complete one, with its business process agent, pack and procedures, and cases, and hello-sap, the smallest, which reads SAP and writes nothing. A third box is for your own use cases. The operator console connects to SAP exception handling](three-parts.drawio.png)
+![The three parts in your AWS account: the platform (the Enterprise Agentic AI Platform Accelerator, on Amazon Bedrock AgentCore) at the bottom, the SAP layer above it with its SAP access claim check, and use cases on top. Two optional examples ship with the platform, in grey dashed boxes: hello-sap, the smallest, which reads SAP and writes nothing, and Claude Code and Cowork on Amazon Bedrock. A pink dashed box shows SAP exception handling, the complete example, added with usecase add from Business Process Agents on AWS for SAP, with its business process agent, pack and procedures, and cases. A last box is for your own use cases. The operator console connects to SAP exception handling](three-parts.drawio.png)
 
 | Part | What it is | Who usually owns it |
 |---|---|---|

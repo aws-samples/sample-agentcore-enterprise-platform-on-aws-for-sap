@@ -266,3 +266,32 @@ def test_remove_finds_every_place_platform_yaml_names_the_use_case():
         "layers.l.access.x-uc",
         "gateway.interceptor_extensions[0].path (use-cases/x-uc/check)",
     ]
+
+
+def test_add_replace_moves_an_earlier_copy_to_a_newer_release(checkout, source):
+    root, _ = checkout
+    first = _git(source, "rev-parse", "HEAD").strip()
+    (source / "walkthrough.md").write_text("# Release two\n")
+    _git(source, "commit", "--quiet", "-am", "second")
+    assert run(root, "add", str(source), "--ref", first) == 0
+    assert "Release two" not in (root / "invoice-match" / "walkthrough.md").read_text()
+    assert run(root, "add", str(source), "--ref", "HEAD", "--replace") == 0
+    assert (root / "invoice-match" / "walkthrough.md").read_text() == "# Release two\n"
+
+
+def test_add_replace_refuses_a_git_clone(checkout, source, capsys):
+    root, _ = checkout
+    _git(root, "clone", "--quiet", str(source), "invoice-match")
+    assert run(root, "add", str(source), "--replace") == 1
+    assert "it is a git clone" in capsys.readouterr().err
+    assert (root / "invoice-match" / ".git").is_dir()
+
+
+def test_add_replace_refuses_a_use_case_the_checkout_ships(checkout, source, capsys):
+    root, _ = checkout
+    assert run(root, "add", str(source)) == 0
+    _git(root.parent, "init", "--quiet")
+    _git(root.parent, "add", "-f", "use-cases/invoice-match")
+    _git(root.parent, "commit", "--quiet", "-m", "ship it")
+    assert run(root, "add", str(source), "--replace") == 1
+    assert "this checkout ships it" in capsys.readouterr().err

@@ -24,7 +24,7 @@ The limits come from botocore's service models (botocore 1.43.123):
   CredentialProviderName): pattern ``[a-zA-Z0-9\-_]+``, max 128
 - appsync, CreateApi ``name`` (shape ApiName): pattern ``[A-Za-z0-9_\-\ ]+``, max 50
 
-use-cases/business-operations/tests/test_business_operations.py checks that these constants still match the
+sap_kit/tests/test_core_names_and_cedar.py checks that these constants still match the
 models.
 """
 

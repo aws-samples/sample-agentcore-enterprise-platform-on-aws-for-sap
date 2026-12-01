@@ -86,7 +86,7 @@ class SecurityStack(cdk.Stack):
                 cloudtrail_principal = iam.ServicePrincipal("cloudtrail.amazonaws.com")
                 self.kms_key.add_to_resource_policy(
                     iam.PolicyStatement(
-                        sid="CloudTrailEncryptsTheTrail",
+                        sid="AllowCloudTrailEncryptLogs",
                         principals=[cloudtrail_principal],
                         actions=["kms:GenerateDataKey*"],
                         resources=["*"],
@@ -105,7 +105,7 @@ class SecurityStack(cdk.Stack):
                 )
                 self.kms_key.add_to_resource_policy(
                     iam.PolicyStatement(
-                        sid="CloudTrailDescribesTheKey",
+                        sid="AllowCloudTrailDescribeKey",
                         principals=[cloudtrail_principal],
                         actions=["kms:DescribeKey"],
                         resources=["*"],

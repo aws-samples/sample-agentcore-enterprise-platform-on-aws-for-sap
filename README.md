@@ -15,12 +15,15 @@ It gives you three things:
 - A governed platform for running agents on Amazon Bedrock AgentCore, the AWS service for
   hosting and operating them.
 - A connection to SAP with its controls already in place.
-- A complete working agent to copy: it resolves accounts payable three-way match exceptions in
-  SAP on its own, and escalates to a person for approval when a change is over your limit.
+- Sample use cases that you add with one command. The first, SAP exception handling, resolves
+  accounts payable three-way match exceptions in SAP on its own, and escalates to a person for
+  approval when a change is over your limit.
+
+![People and AI assistants use the use cases on top. The use cases run on the SAP layer, which connects to your SAP systems and refuses any SAP call that no use case has claimed. Both run on the platform on Amazon Bedrock AgentCore: sign-in, a Gateway that checks every tool call, memory, audit and monitoring](docs/start/overview/overview.png)
 
 This is sample code that you deploy into your own AWS account and adapt.
 
-[Deploy it](#quick-start) · [See the included use cases](#use-cases) · [Read the overview](docs/start/what-it-is.md)
+[Deploy it](#quick-start) · [See the sample use cases](#sample-use-cases) · [Read the overview](docs/start/what-it-is.md)
 
 ## Features
 
@@ -37,8 +40,8 @@ Every agentic use case must meet these enterprise requirements. The Accelerator 
 - **Repeatable delivery.** One settings file, and one command each to deploy, verify and remove.
 - **One set of tools for every client.** MCP clients such as Kiro, Claude Code and AWS Quick
   use the same tools as the agents, under the same checks.
-- **A head start on the first process.** [SAP exception handling](#sap-exception-handling-included-sample)
-  is a complete SAP agent to copy from, with its console, procedures and approvals.
+- **A head start on the first process.** [SAP exception handling](#sap-exception-handling)
+  is a complete SAP agent to install or copy from, with its console, procedures and approvals.
 
 The controls are code, not prompts. They run in the Gateway, outside the model, so nothing the
 model writes can turn them off.
@@ -77,7 +80,7 @@ The [platform quickstart](docs/start/quickstart.md#2-write-platformyaml) shows w
 case, and explains its first run:
 
 <!-- use-cases:begin quickstart -->
-- [SAP exception handling](use-cases/business-operations/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -114,20 +117,28 @@ The platform quickstart is the same path for any use case. Other ways in:
 
 ## Use cases
 
-A use case is where one business process lives: its agent, its procedures and its controls.
-Start from one of the two included SAP samples, or create your own. The use cases in this
-checkout, each with its own pages:
+A use case is one business process on the platform: the agent that works it, the procedures
+the agent follows, and the limits on what it may change. The platform deploys a use case only
+while `platform.yaml` lists it, so one deployment can run several use cases, or none. Start
+from a sample, or create your own ([New use cases](#new-use-cases)).
 
-<!-- use-cases:begin -->
-- [SAP exception handling](use-cases/business-operations/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
-- [Claude Code and Cowork on Amazon Bedrock](use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
-- [hello-sap](use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
+### Sample use cases
+
+Each sample is a complete process that you can deploy as it is, study, or copy as the start of
+your own. A sample lives in its own repository, with its own README, quickstart and releases.
+This table, generated from [`use-cases/catalog.yaml`](use-cases/catalog.yaml), lists the
+samples tested against this release of the platform.
+
+<!-- use-cases:begin catalog -->
+| Use case | What it does | Repository |
+|---|---|---|
+| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the operator console and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
 <!-- use-cases:end -->
 
-### SAP exception handling (included sample)
+#### SAP exception handling
 
-Its business process agent works SAP exceptions that people clear by hand today, starting with
-supplier invoices blocked for payment.
+SAP exception handling is the first sample. Its business process agent clears the SAP
+exceptions that people handle by hand today, starting with supplier invoices blocked for payment.
 
 For example, a supplier invoice for USD 25,000 is blocked for payment. The agent loads the
 procedure for invoice matching, reads the invoice, the purchase order and the goods receipt,
@@ -135,13 +146,57 @@ and checks for a duplicate. Everything matches and the amount is under the limit
 releases the invoice. The same invoice at USD 150,000 waits in the console for an approver,
 with the exact change the agent proposes.
 
-It is optional: remove it from `platform.yaml` and the platform and the SAP layer still deploy
-on their own. [Deploy it with the quick start](#quick-start).
+### Install a sample use case
 
-### hello-sap (included sample)
+Read the sample's README first. It says what the sample needs from SAP and from your identity
+provider, and what it costs to run. Then run these steps from the root of your platform
+checkout, after the [quick start](#quick-start) has written `platform.yaml`.
 
-The smallest SAP use case. It reads SAP, writes nothing and has no agent. It shows the minimum
-an SAP use case needs: its SAP access claim and its Cedar permits.
+1. Add the sample to your checkout. `usecase add` copies it to `use-cases/<name>/`, adds its
+   settings to `platform.yaml` without changing any value you set, and links its skills for AI
+   coding assistants. It runs none of the sample's code. The next synth or deploy does, so add
+   only samples whose code you trust. Each sample's command, at its tested release:
+
+<!-- use-cases:begin install -->
+```bash
+# SAP exception handling
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.0
+```
+<!-- use-cases:end -->
+
+2. Fill in the sample's settings. `usecase add` prints each value that is still a placeholder,
+   such as an email address or a secret to create. The sample's quickstart explains each one.
+3. Deploy the sample and check that it works:
+
+   ```bash
+   ./scripts/deploy.sh design    # lists the stacks the sample adds
+   ./scripts/deploy.sh build     # asks before it creates anything
+   ./scripts/deploy.sh verify    # runs the sample's own checks last
+   ```
+
+To manage a sample after that:
+
+| Task | Command |
+|---|---|
+| List the use cases in this checkout | `./scripts/deploy.sh usecase list` |
+| Move to a newer release | `./scripts/deploy.sh usecase add <repository> --ref <release> --replace`, then `design`, `build` and `verify` again |
+| Turn it off in a deployment | [Use case removal](docs/USE_CASE_REMOVAL.md): destroy its stacks first, then take it out of `platform.yaml` |
+| Delete it from this checkout | `./scripts/deploy.sh usecase remove <name>`, once `platform.yaml` no longer lists it |
+
+To list your own use case in the table, see
+[Listing a use case in the catalog](CONTRIBUTING_USE_CASES.md#listing-a-use-case-in-the-catalog).
+
+### Use cases in this checkout
+
+These use cases ship with the platform:
+
+<!-- use-cases:begin included -->
+- [Claude Code and Cowork on Amazon Bedrock](use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
+- [hello-sap](use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
+<!-- use-cases:end -->
+
+`hello-sap` is the smallest SAP use case. It reads SAP, writes nothing and has no agent. It
+shows the minimum an SAP use case needs: its SAP access claim and its Cedar permits.
 
 ### New use cases
 
@@ -154,9 +209,9 @@ an SAP use case needs: its SAP access claim and its Cedar permits.
   ```
 
   The `dev-add-sap-use-case` skill gives the remaining steps. Copy the patterns you need, such
-  as approvals, run grants or the console, from SAP exception handling.
-- **A new process in SAP exception handling.** Add a pack with its own procedures, using the
-  `dev-new-sap-process` skill.
+  as approvals, run grants or the console, from [SAP exception handling](#sap-exception-handling).
+- **A new process in SAP exception handling.** Install the sample, then add a pack with the
+  new process's procedures, using the sample's `dev-new-sap-process` skill.
 - **A use case without SAP.** `./scripts/deploy.sh usecase new <name>` creates one on the
   platform alone ([Use cases](use-cases/README.md)).
 
@@ -181,11 +236,11 @@ assistant asks you before it changes anything. You can also follow each skill by
 | **Use cases** | [All use cases](use-cases/README.md) |
 
 The [detailed architecture](docs/start/architecture/architecture.light.drawio.png) shows every
-component of one real process, the included sample.
+component of one real process, SAP exception handling.
 
 ## Key terms
 
-![The three parts in your AWS account: the platform (the Enterprise Agentic AI Platform Accelerator, on Amazon Bedrock AgentCore) at the bottom, the SAP layer above it with its SAP access claim check, and use cases on top. Two included, optional examples sit in dashed boxes: SAP exception handling, the complete one, with its business process agent, pack and procedures, and cases, and hello-sap, the smallest, which reads SAP and writes nothing. A third box is for your own use cases. The operator console connects to SAP exception handling](docs/start/three-parts.drawio.png)
+![The three parts in your AWS account: the platform (the Enterprise Agentic AI Platform Accelerator, on Amazon Bedrock AgentCore) at the bottom, the SAP layer above it with its SAP access claim check, and use cases on top. Two optional examples ship with the platform, in grey dashed boxes: hello-sap, the smallest, which reads SAP and writes nothing, and Claude Code and Cowork on Amazon Bedrock. A pink dashed box shows SAP exception handling, the complete example, added with usecase add from Business Process Agents on AWS for SAP, with its business process agent, pack and procedures, and cases. A last box is for your own use cases. The operator console connects to SAP exception handling](docs/start/three-parts.drawio.png)
 
 The rows follow the diagram, top to bottom.
 
@@ -230,7 +285,7 @@ and links each use case's own roles page.
 ## Documentation
 
 - [Documentation index](docs/start/README.md): every page, grouped by part.
-- Accelerator v0.1.0: [changelog](CHANGELOG.md).
+- Accelerator v0.2.0: [changelog](CHANGELOG.md).
 - Upstream platform v0.1.0: [release notes](docs/releases/platform-v0.1.0.md),
   [support matrix](docs/SUPPORT_MATRIX.md) and [known limitations](docs/KNOWN_LIMITATIONS.md).
 - [Security controls](docs/SECURITY_CONTROLS.md): every control and how to turn it on.

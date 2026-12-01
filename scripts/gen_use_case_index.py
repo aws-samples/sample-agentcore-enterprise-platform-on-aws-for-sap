@@ -6,15 +6,21 @@
 """Write the list of installed use cases into the platform's entry pages.
 
 A platform page links to a use case only between these markers, which this script
-rewrites from every use-cases/<name>/manifest.yaml that has a `docs` block:
+rewrites from every use-cases/<name>/manifest.yaml that has a `docs` block, and from
+each entry in use-cases/catalog.yaml (a use case kept in its own repository):
 
     <!-- use-cases:begin [kind] -->
     <!-- use-cases:end -->
 
 Kinds: `list` (the default) links each use case's entry page; `enable`,
 `quickstart`, `glossary`, `roles`, `faq` and `remove` link that page, for the use cases that have one;
-`index` adds each use case's pages; `sidebar` writes Docsify sidebar sections.
-Deleting a use case's folder and running this again leaves no link to it.
+`index` adds each use case's pages; `sidebar` writes Docsify sidebar sections;
+`catalog` writes a table of the catalogued use cases; `install` writes the command that
+installs each one;
+`included` lists only the use cases in this checkout that the catalog does not list.
+Deleting a use case's folder and running this again leaves no link to it. A catalogued
+use case is linked at its repository and ref whether or not it is installed, so
+installing one leaves these pages unchanged.
 
     gen_use_case_index.py          # rewrite the blocks
     gen_use_case_index.py --check  # exit 1 with a diff if a block is stale
@@ -43,16 +49,22 @@ ONE_PAGE = ("enable", "quickstart", "glossary", "roles", "faq", "remove")
 NONE = "None installed.\n"
 
 
-def _href(root: Path, page: Path, name: str, path: str) -> str:
+def _href(root: Path, page: Path, name: str, path: str, m=None) -> str:
     file, sep, anchor = path.partition("#")
+    if isinstance(m, pc.CatalogEntry):
+        return f"{m.repo}/blob/{m.ref}/{file}{sep}{anchor}"
     target = root / "use-cases" / name / file
     return Path(os.path.relpath(target, page.parent)).as_posix() + sep + anchor
 
 
-def _installed(root: Path) -> dict[str, pc.UseCaseManifest]:
+def _installed(root: Path) -> dict[str, pc.UseCaseManifest | pc.CatalogEntry]:
     pc.discover_use_cases.cache_clear()
+    pc.load_use_case_catalog.cache_clear()
+    catalog = pc.load_use_case_catalog(root / "use-cases" / "catalog.yaml")
     found = {
-        n: m for n, m in pc.discover_use_cases(root / "use-cases").items() if m.docs
+        n: m
+        for n, m in pc.discover_use_cases(root / "use-cases").items()
+        if m.docs and n not in catalog
     }
     for name, m in found.items():
         paths = [m.docs.entry, *(getattr(m.docs, k) for k in ONE_PAGE)]
@@ -62,7 +74,7 @@ def _installed(root: Path) -> dict[str, pc.UseCaseManifest]:
                 raise SystemExit(
                     f"use-cases/{name}/manifest.yaml: docs page not found: {path}"
                 )
-    return found
+    return dict(sorted({**found, **catalog}.items()))
 
 
 def _pages(m: pc.UseCaseManifest) -> list[tuple[str, str]]:
@@ -71,8 +83,28 @@ def _pages(m: pc.UseCaseManifest) -> list[tuple[str, str]]:
 
 def render_block(kind: str, page: Path, root: Path, cases: dict) -> str:
     def link(name: str, path: str) -> str:
-        return _href(root, page, name, path)
+        return _href(root, page, name, path, cases[name])
 
+    catalogued = {n: m for n, m in cases.items() if isinstance(m, pc.CatalogEntry)}
+    if kind == "catalog":
+        rows = [
+            f"| [{m.docs.title}]({link(n, m.docs.entry)}) | "
+            + m.description.replace("|", "\\|")
+            + f" | [{m.repo_title or m.repo.rsplit('/', 1)[-1]}]({m.repo}) |\n"
+            for n, m in catalogued.items()
+        ]
+        if not rows:
+            return "None listed yet.\n"
+        head = "| Use case | What it does | Repository |\n|---|---|---|\n"
+        return head + "".join(rows)
+    if kind == "install":
+        if not catalogued:
+            return "None listed yet.\n"
+        lines = "\n".join(f"# {m.docs.title}\n{m.install}" for m in catalogued.values())
+        return f"```bash\n{lines}\n```\n"
+    if kind == "included":
+        cases = {n: m for n, m in cases.items() if not isinstance(m, pc.CatalogEntry)}
+        kind = "list"
     if kind == "sidebar":
         return "\n".join(
             f"{m.docs.title}\n"
@@ -105,7 +137,15 @@ def render(root: Path = ROOT) -> dict[Path, tuple[str, str]]:
 
             def fill(match: re.Match, page: Path = page) -> str:
                 kind = match["kind"] or "list"
-                if kind not in ("list", "index", "sidebar", *ONE_PAGE):
+                if kind not in (
+                    "list",
+                    "index",
+                    "sidebar",
+                    "catalog",
+                    "install",
+                    "included",
+                    *ONE_PAGE,
+                ):
                     raise SystemExit(
                         f"{page.relative_to(root)}: unknown block kind {kind!r}"
                     )

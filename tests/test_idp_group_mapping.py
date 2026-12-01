@@ -198,6 +198,7 @@ def _config(group_map, use_cases=("tenant-a",), **identity):
         {
             "identity": {
                 "idp": "entra_id",
+                "mode": "brokered",  # group mapping needs the brokered flow
                 "tenant_id": "11111111-2222-3333-4444-555555555555",
                 "client_id": "c",
                 "client_secret_name": "s",

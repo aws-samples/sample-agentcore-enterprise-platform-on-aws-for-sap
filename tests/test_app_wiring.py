@@ -70,6 +70,7 @@ def test_the_auth_stack_gets_the_group_map_of_enabled_use_cases_only():
         "deployment": {"platform_account": "111111111111"},
         "identity": {
             "idp": "entra_id",
+            "mode": "brokered",
             "tenant_id": "11111111-2222-3333-4444-555555555555",
             "client_id": "c",
             "client_secret_name": "s",

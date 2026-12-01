@@ -30,7 +30,7 @@ Each use case lists the pages for its own roles, and its pages for the platform 
 above:
 
 <!-- use-cases:begin roles -->
-- [SAP exception handling](../../use-cases/business-operations/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## Before production

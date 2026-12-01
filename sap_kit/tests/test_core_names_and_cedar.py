@@ -53,3 +53,33 @@ def test_policies_are_chained_and_written_as_plain_cedar():
     ]
     definition = resources[stack.resolve(first.logical_id)]["Properties"]["Definition"]
     assert definition == {"Cedar": {"Statement": spec.text}}
+
+
+def _member(service: str, operation_or_shape: str, member: str) -> dict:
+    import botocore.session
+
+    model = botocore.session.get_session().get_service_model(service)
+    if operation_or_shape in model.operation_names:
+        shape = model.operation_model(operation_or_shape).input_shape
+    else:
+        shape = model.shape_for(operation_or_shape)
+    return shape.members[member].metadata
+
+
+def test_the_limits_are_the_service_models():
+    runtime = _member(
+        "bedrock-agentcore-control", "CreateAgentRuntime", "agentRuntimeName"
+    )
+    assert runtime["pattern"] == names.RUNTIME_NAME.pattern
+    policy = _member("bedrock-agentcore-control", "CreatePolicy", "name")
+    assert (policy["max"], policy["pattern"]) == (
+        names.POLICY_NAME_MAX,
+        names.POLICY_NAME.pattern,
+    )
+    target = _member("bedrock-agentcore-control", "CreateGatewayTarget", "name")
+    assert target["pattern"] == names.TARGET_NAME.pattern
+    tool = _member("bedrock-runtime", "ToolSpecification", "name")
+    assert (tool["max"], tool["pattern"]) == (
+        names.TOOL_NAME_MAX,
+        names.TOOL_NAME.pattern,
+    )

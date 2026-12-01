@@ -186,3 +186,37 @@ def test_one_use_case_or_cedar_enforce_does_not_warn(two_use_cases):
         config = PlatformConfig.model_validate(raw)
         assert config.cedar_warning == ""
         assert config.warnings == []
+
+
+def test_a_catalogued_use_case_that_is_not_installed_names_its_install_command(
+    fixture_roots, monkeypatch
+):
+    entry = pc.CatalogEntry(
+        name="gone-one",
+        summary="s",
+        description="d",
+        repo="https://example.com/org/gone-one",
+        ref="v1.0.0",
+        docs={"title": "Gone", "entry": "README.md"},
+    )
+    monkeypatch.setattr(pc, "load_use_case_catalog", lambda: {"gone-one": entry})
+    with pytest.raises(ValidationError) as e:
+        PlatformConfig.model_validate({"use_cases": {"gone-one": {}}})
+    assert (
+        "To install gone-one: ./scripts/deploy.sh usecase add "
+        "https://example.com/org/gone-one --ref v1.0.0" in e.value.errors()[0]["msg"]
+    )
+
+
+def test_the_shipped_catalog_loads():
+    pc.load_use_case_catalog.cache_clear()
+    for entry in pc.load_use_case_catalog().values():
+        assert entry.repo.startswith("https://github.com/")
+
+
+def test_a_catalog_lists_each_use_case_once(tmp_path):
+    path = tmp_path / "catalog.yaml"
+    one = "  - {name: abc, summary: s, description: d, repo: 'https://x/y', ref: main, docs: {title: A, entry: README.md}}\n"
+    path.write_text("use_cases:\n" + one + one)
+    with pytest.raises(ValueError, match="listed twice"):
+        pc.load_use_case_catalog.__wrapped__(path)

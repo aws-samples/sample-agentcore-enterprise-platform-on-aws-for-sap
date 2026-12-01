@@ -26,7 +26,8 @@ Off by default.
 
 | Resource | Details |
 |---|---|
-| VPC | `10.0.0.0/16` (or `security.vpc.cidr`), max 2 Availability Zones (AZs), 1 NAT gateway (2 with `egress: nat_per_az`); none of it with an imported `vpc_id` |
+| VPC | `10.0.0.0/16` (or `security.vpc.cidr`), max 2 Availability Zones (AZs), 1 NAT gateway (one per AZ with `egress: nat_per_az` or in production mode); none of it with an imported `vpc_id` |
+| Flow logs | Production mode only: all traffic to a CloudWatch log group, retention from `log_retention_days` |
 | Subnets | One public + one private (`PRIVATE_WITH_EGRESS`) `/24` per AZ |
 | Runtime security group | No inbound rules; egress limited to TCP 443 (every dependency — Amazon Bedrock, AgentCore, Secrets Manager, ECR, CloudWatch Logs — is HTTPS) |
 | Interface endpoints | Amazon Bedrock Runtime, Amazon Elastic Container Registry (ECR) (API + Docker), CloudWatch Logs, AgentCore Gateway (`com.amazonaws.<region>.bedrock-agentcore.gateway`) |
@@ -120,7 +121,8 @@ deployment contract, and module C runs it as its verification.
 ## Known issues
 
 - **Hourly cost.** The NAT gateway and each interface endpoint bill per hour
-  whether or not agents run. The S3 gateway endpoint is free — without it,
+  whether or not agents run. Production mode runs one NAT per AZ, which adds
+  about $32/month per extra NAT (us-east-1) plus data processing. The S3 gateway endpoint is free — without it,
   ECR layer pulls would bill as NAT data processing.
 - **AZ IDs, not AZ names.** AgentCore supports VPC connectivity only in
   specific AZ *IDs* per region (three per region — see `SUPPORTED_ZONE_IDS`

@@ -87,8 +87,8 @@ GRAPH_REPORT.md
 # `usecase remove` takes its line out again.
 use-cases/*
 !use-cases/README.md
+!use-cases/catalog.yaml
 !use-cases/_template/
-!use-cases/business-operations/
 !use-cases/claude-3p-on-bedrock/
 !use-cases/hello-platform/
 !use-cases/hello-sap/

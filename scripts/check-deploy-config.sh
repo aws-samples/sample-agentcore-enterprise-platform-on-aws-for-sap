@@ -194,7 +194,7 @@ echo "PASS: --stack deploys and diffs only the stack named"
 # (i) platform.yaml participates with the right precedence:
 # explicit env > platform.yaml > workshop.env.
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-eval "$(sed -n '/^PLATFORM_CONFIG=/p; /^apply_platform_config()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
+eval "$(sed -n '/^PLATFORM_CONFIG=/p; /^validate_manifest()/,/^}/p; /^apply_platform_config()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
 [ -n "$PLATFORM_CONFIG" ] || fail "apply_platform_config extraction broken"
 # The sandbox PROJECT_DIR has no venv/infra_utils — point the loader at the repo.
 # shellcheck disable=SC2034  # read by the eval'd apply_platform_config
@@ -655,6 +655,11 @@ case "$1 $2" in
 esac
 STUB_AWS
 chmod +x "$STUB3/aws"
+# The CI image has no Node.js; check_prereqs needs node, npm and a cdk that npx finds.
+printf '#!/usr/bin/env bash\necho v22.0.0\n' > "$STUB3/node"
+printf '#!/usr/bin/env bash\necho 10.0.0\n' > "$STUB3/npm"
+printf '#!/usr/bin/env bash\n[[ "$*" == *--version* ]] && echo 2.1000.0\nexit 0\n' > "$STUB3/npx"
+chmod +x "$STUB3/node" "$STUB3/npm" "$STUB3/npx"
 export AWS_ARGS="$TMP/aws.args"
 MIG_YAML="$TMP/migration.yaml"
 cat > "$MIG_YAML" <<'YAML'

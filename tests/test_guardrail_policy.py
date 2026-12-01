@@ -99,7 +99,10 @@ def test_floor_violations_name_what_is_missing():
         "AWS_SECRET_KEY at BLOCK on output",
     ]
     policy.pop("ContentPolicyConfig")
-    assert "a PROMPT_ATTACK filter at InputStrength HIGH" in floor_violations(policy)
+    assert (
+        "a PROMPT_ATTACK filter at InputStrength MEDIUM or higher"
+        in floor_violations(policy)
+    )
 
 
 # ── platform.yaml validation ──

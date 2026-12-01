@@ -6,7 +6,7 @@ and adds one use case. Each step is one action, and each checkpoint says what yo
 A use case can also have its own quickstart, with the steps for that use case:
 
 <!-- use-cases:begin quickstart -->
-- [SAP exception handling](../../use-cases/business-operations/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -79,12 +79,13 @@ layers:
 
 ## 3. Add a use case
 
-Choose one of the included use cases. Its page says what to add to `platform.yaml`: its entry
-under `use_cases:`, its access row under `layers.sap.access`, and any interceptor check of its
-own.
+Choose a use case. One in the [catalog](../../use-cases/README.md#catalog) lives in its own
+repository, so install it into this checkout first with `usecase add`
+([Install a sample use case](../../README.md#install-a-sample-use-case)). Its page says what to add to `platform.yaml`: its entry under `use_cases:`, its access row
+under `layers.sap.access`, and any interceptor check of its own.
 
 <!-- use-cases:begin enable -->
-- [SAP exception handling](../../use-cases/business-operations/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->

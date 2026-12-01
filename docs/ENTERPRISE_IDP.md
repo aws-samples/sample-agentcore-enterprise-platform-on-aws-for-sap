@@ -4,29 +4,24 @@ Module 4's headline is that your users keep their corporate logins. This page sh
 how to set that up with an enterprise identity provider (IdP). It was verified end to end
 against a real Microsoft Entra ID tenant.
 
-The stack supports **Entra ID**, **Okta**, and **Ping** as OpenID Connect (OIDC) providers into
-Amazon Cognito (`stacks/auth_stack.py`). Cognito stays in the path — it is the token
-issuer every agent and the gateway validate against — and your IdP becomes the
-place where humans actually authenticate.
+`identity.mode` decides who issues the tokens the platform trusts:
 
-```
-Browser → Cognito Hosted UI → your IdP (login, MFA, conditional access)
-                            ← id_token
-        ← Cognito code → tokens minted by COGNITO (what agents verify)
-```
+- **`direct`, the default for Entra ID.** Your IdP is the OAuth
+  authorization server. It issues the tokens the Gateway and runtimes
+  validate, and no Cognito user pool is deployed. Start with
+  [Direct mode](#direct-mode-entra-id-issues-the-tokens).
+- **`brokered`, the default for `cognito`, `okta` and `ping`.** Cognito stays
+  in the path as the token issuer, and your IdP only signs humans in.
+  Use it in the cases listed in [When to use brokered](#when-to-use-brokered).
 
-Two consequences worth understanding before you start:
+In both modes the **client secret is stored in AWS Secrets Manager**, never in
+AWS Cloud Development Kit (CDK) context or `platform.yaml`. Only the secret's *name* is configuration.
 
-- **Agents never see your IdP's tokens.** They verify Cognito-issued JSON Web Tokens (JWTs)
-  (`docs/IDENTITY.md`), so nothing downstream changes when you federate.
-- **The client secret is stored in AWS Secrets Manager**, never in AWS Cloud Development Kit (CDK) context or
-  `platform.yaml`. Only the secret's *name* is configuration.
-
-That is `identity.mode: brokered`, the default. If your organisation
-standardises on Entra ID as *the* OAuth authorization server and does not
-want a second token issuer in the path, see
-[Direct mode: Entra ID issues the tokens](#direct-mode-entra-id-issues-the-tokens)
-below — no user pool is deployed at all.
+> **Upgrading an existing Entra ID deployment?** A `platform.yaml` that omits
+> `identity.mode` used to resolve to brokered and now resolves to direct.
+> Loading the config (`deploy.sh design`, `doctor`, `build`) prints a
+> `[WARN]` on stderr when this happens, unless `IDP_MODE` is exported. Pin
+> `mode: brokered` to keep an existing brokered stack unchanged.
 
 ---
 
@@ -51,7 +46,7 @@ Client (human or machine) → Entra ID → access token (aud = client_id)
 
 What changes, and what does not:
 
-| | brokered (default) | direct |
+| | brokered | direct (default for Entra ID) |
 |---|---|---|
 | Token issuer | Cognito | `https://login.microsoftonline.com/<tenant>/v2.0` |
 | Cognito user pool | deployed; Entra federated into it | **not deployed** — the `auth` stack only publishes the issuer facts |
@@ -106,9 +101,96 @@ credential provider; `GATEWAY_TOKEN_SCOPES` on the runtime contains the scope.
 
 ### Not in direct mode yet
 
-Okta and Ping stay brokered (`identity.mode: direct` with those IdPs is a
-validation error). Federated multi-account topologies synthesize in direct
-mode but have not been exercised live.
+Ping stays brokered (`identity.mode: direct` with it is a validation error).
+Okta is supported, see [Okta, direct mode](#okta-direct-mode). Federated
+multi-account topologies synthesize in direct mode but have not been
+exercised live.
+
+---
+
+## Okta, direct mode
+
+```yaml
+identity:
+  idp: okta
+  mode: direct
+  issuer_url: https://<org>.okta.com/oauth2/default   # a CUSTOM authorization server
+  audience: api://default                             # that server's Audience
+  m2m_scope: agentcore.invoke                         # a custom scope on that server
+  client_id: "<okta app client id>"
+  client_secret_name: agentcore/okta-client-secret
+```
+
+Three things differ from Entra:
+
+- **Issuer.** It must be a custom authorization server
+  (`https://<org>.okta.com/oauth2/default` or `/oauth2/<authServerId>`).
+  Tokens from the org authorization server (`https://<org>.okta.com`) are
+  only for Okta's own APIs and cannot be validated by third parties, so an
+  issuer without `/oauth2/<id>` is a validation error.
+- **Audience.** Okta access tokens carry `aud` = the authorization server's
+  audience, not the client id. The Gateway and the Runtime pin
+  `allowedAudience: [identity.audience]` against
+  `<issuer>/.well-known/openid-configuration`.
+- **Machine scope.** `client_credentials` against `<issuer>/v1/token` needs a
+  custom scope; it is published as `auth/m2m-scope`.
+
+### Okta admin steps
+
+1. **Security > API > Authorization Servers**: use `default` or add one.
+   Copy its **Issuer URI** into `identity.issuer_url` and its **Audience**
+   (e.g. `api://agentcore`) into `identity.audience`.
+2. On that server, **Scopes > Add Scope**: e.g. `agentcore.invoke`; put it
+   in `identity.m2m_scope`.
+3. **Access Policies**: add a policy assigned to your app with a rule that
+   allows the Client Credentials grant and the scope above.
+4. **Applications**: an API Services app (or your web app with the Client
+   Credentials grant enabled). Copy the client id into `identity.client_id`
+   and store the client secret in Secrets Manager (no trailing newline) under
+   `identity.client_secret_name`. Keep the app's client authentication at
+   Okta's default, **Client secret (client_secret_basic)**: the scripts send
+   an `Authorization: Basic` header to Okta (Entra keeps `client_secret_post`).
+
+`deploy.sh verify` runs `scripts/check_identity.py`, which mints a machine
+token and names the Okta fix for `invalid_scope` (scope missing or not
+allowed by a policy rule), `unauthorized_client` (grant not enabled) and an
+issuer or audience mismatch.
+
+---
+
+## When to use brokered
+
+Brokered stays fully supported and is the fallback in two cases:
+
+- **(a) Your IdP gives the platform no machine-to-machine access.** Direct
+  mode mints machine tokens from the IdP app registration with
+  `client_credentials`. If that is not allowed (for example, no service
+  principal, or no client secret for M2M), Cognito's own M2M client does the
+  job instead.
+- **(b) You need several IdPs at once.** Direct mode trusts exactly one
+  issuer. Brokered federates the IdPs into one Cognito pool, so agents still
+  verify a single issuer.
+
+Pin it explicitly:
+
+```yaml
+identity:
+  idp: entra_id
+  mode: brokered
+  tenant_id: "<tenant-id>"
+  client_id: "<appId>"
+  client_secret_name: agentcore/entra-client-secret
+```
+
+```
+Browser → Cognito Hosted UI → your IdP (login, MFA, conditional access)
+                            ← id_token
+        ← Cognito code → tokens minted by COGNITO (what agents verify)
+```
+
+In brokered mode **agents never see your IdP's tokens.** They verify
+Cognito-issued JWTs (`docs/IDENTITY.md`), so nothing downstream changes when
+you federate. The walkthrough below sets up brokered Entra ID end to end.
 
 ---
 
@@ -143,9 +225,11 @@ az ad app create \
   --query "{appId:appId,id:id}"
 ```
 
-Cognito federates to Entra through the authorization-code flow. Do not enable
-the Entra implicit/hybrid ID-token flow for this registration; the accelerator
-does not require it.
+Cognito federates to Entra through the authorization-code flow and takes the
+ID token from Entra's token endpoint. Do not enable the Entra implicit/hybrid
+ID-token flow (`--enable-id-token-issuance`) for this registration; that setting
+only lets the authorization endpoint return an ID token, which Cognito never asks
+for.
 
 Note the returned `appId`; that is your `IDP_CLIENT_ID`.
 
@@ -207,6 +291,7 @@ deployment:
 
 identity:
   idp: entra_id
+  mode: brokered          # omitted, entra_id now resolves to direct
   tenant_id: "<tenant-id>"
   client_id: "<appId>"
   client_secret_name: agentcore/entra-client-secret
@@ -373,7 +458,7 @@ Against a live Entra ID tenant, 2026-08-19:
 
 | Step | Result |
 |---|---|
-| App registration with the Cognito redirect URI | created, `AzureADMyOrg`, id-token issuance on |
+| App registration with the Cognito redirect URI | created, `AzureADMyOrg`, id-token issuance on (that run only; step 2 leaves it off) |
 | Secret stored in Secrets Manager and consumed via dynamic reference | value absent from the synthesized template |
 | Cognito OIDC provider | created — issuer `…/<tenant>/v2.0`, scopes `openid email profile`, `email`/`name` mapped |
 | App + web clients | list `EntraID` alongside `COGNITO` |
@@ -397,7 +482,6 @@ Against a live Entra ID tenant, 2026-08-19:
 | `AADSTS700016` | wrong `IDP_CLIENT_ID`, or the app is in a different tenant |
 | `invalid_client` at token exchange | the secret is wrong, expired, or has trailing whitespace (see step 3) |
 | `invalid_client_secret` from **Cognito's** `/oauth2/token` | you sent another client's secret — the app client and the M2M client each have their own; read it with `describe-user-pool-client` for the client id you are authenticating as |
-| Login succeeds, then fails returning to Cognito | `--enable-id-token-issuance` was not set on the Entra app |
 | No `EntraID` button in the hosted UI | `IDP_TYPE` was not `entra_id` at deploy time — check `./scripts/deploy.sh config` |
 
 The client secret is readable from Cognito by anyone with

@@ -134,7 +134,8 @@ Cedar and the claim each refuse a write the others do not cover.
    short-lived row the use case's run starter writes; the check reads it with
    `sap_kit/run_grant.py` (its contract is in `sap_kit/README.md`). If SAP exception handling
    is installed, its `business_operations_check/` is the worked example; `use-cases/README.md`
-   lists the installed use cases. Without
+   lists the installed use cases. To install it, take its `repo` and `ref` from
+   `use-cases/catalog.yaml` and run `./scripts/deploy.sh usecase add <repo> --ref <ref>`. Without
    `governed_by`, the layer lets a claimed write through only while Cedar enforces.
 6. **verify.py:** its write probe expects the claim to refuse; change it to the refusal your
    run checks give, and add a write that a grant lets through.

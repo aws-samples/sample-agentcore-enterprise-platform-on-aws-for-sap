@@ -33,10 +33,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 
 import yaml
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     PrivateAttr,
     ValidationError,
@@ -136,8 +138,11 @@ _REGION_RE = r"^[a-z]{2}(-[a-z]+)+-\d$"
 # placeholders in place, so it exports PLATFORM_ALLOW_PLACEHOLDERS=1: the same
 # messages then surface as PlatformConfig.warnings instead of errors. Nothing
 # in deploy.sh sets it — a real deploy always fails closed.
+# <...> tokens anywhere (https://<org>.okta.com/...), the o-xxxxxxxxxx org
+# shape and YOUR_* tokens are placeholders too.
 _SENTINEL_RE = re.compile(
-    r"replace|change.?me|\btodo\b|^<.*>$|example\.com", re.IGNORECASE
+    r"replace|change.?me|\btodo\b|<[^<>]+>|example\.com|\bo-x{10,}\b|\byour_",
+    re.IGNORECASE,
 )
 _UUID_RE = re.compile(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.IGNORECASE)
 # Secrets Manager NAMES: alphanumerics and /_+=.@- only. A pasted secret VALUE
@@ -168,6 +173,74 @@ def placeholders_allowed() -> bool:
 def _refuse_placeholders(messages: list[str]) -> None:
     if messages and not placeholders_allowed():
         raise ValueError("\n".join(messages))
+
+
+DEPLOYMENT_MODES = ("workshop", "production")
+
+
+def resolve_deployment_mode(
+    manifest_mode: str | None,
+    context_value: str = "",
+    env_value: str = "",
+    allow_override: bool = False,
+) -> str:
+    """The deployment mode app.py synthesizes, with platform.yaml as the truth.
+
+    With a manifest, ``deployment.mode`` wins. A ``-c deployment_mode`` or
+    ``DEPLOYMENT_MODE`` value that differs from it is refused, so a stray
+    environment variable in a CI shell cannot silently downgrade production.
+    Only the explicit ``-c allow_mode_override=true`` accepts the requested
+    value (context before env), with a loud warning on stderr. Without a
+    manifest the requested value (default workshop) is used as before.
+    """
+    requested = [
+        (source, value)
+        for source, value in (
+            ("-c deployment_mode", context_value),
+            ("DEPLOYMENT_MODE", env_value),
+        )
+        if value
+    ]
+    for source, value in requested:
+        if value not in DEPLOYMENT_MODES:
+            raise ValueError(
+                f"deployment_mode must be 'workshop' or 'production', got "
+                f"{value!r} from {source}"
+            )
+    if manifest_mode is None:
+        return requested[0][1] if requested else "workshop"
+    conflicts = [(s, v) for s, v in requested if v != manifest_mode]
+    if not conflicts:
+        return manifest_mode
+    described = ", ".join(f"{s}={v}" for s, v in conflicts)
+    if not allow_override:
+        raise ValueError(
+            f"platform.yaml declares deployment.mode: {manifest_mode}, but "
+            f"{described} asks for a different mode. platform.yaml is the source "
+            "of truth: unset the variable/context, or change deployment.mode in "
+            "the file. To force it anyway pass -c allow_mode_override=true."
+        )
+    mode = requested[0][1]
+    print(
+        "\n" + "!" * 72 + "\n"
+        f"[WARN] DEPLOYMENT MODE OVERRIDDEN: platform.yaml says {manifest_mode!r} "
+        f"but {described} is in effect; synthesizing in {mode!r} mode because "
+        "allow_mode_override=true.\n" + "!" * 72,
+        file=sys.stderr,
+    )
+    return mode
+
+
+def resolve_synth_region(
+    context_region: str = "", manifest_region: str = "", env_region: str = ""
+) -> str:
+    """The region app.py synthesizes into.
+
+    ``-c region`` wins, then the manifest's ``region``. ``CDK_DEFAULT_REGION``
+    (set by the CDK CLI from the active profile) only fills a missing value,
+    so a plain ``cdk synth`` cannot silently build in the wrong region.
+    """
+    return context_region or manifest_region or env_region or "us-east-1"
 
 
 # ── Layered presets: journey x topology x posture ──
@@ -280,7 +353,7 @@ POSTURES: dict[str, dict] = {
         "project": "agentcore-production",
         "environment": "prod",
         "deployment": {"mode": "production", "platform_account": "000000000000"},
-        "identity": {**_ENTRA_PLACEHOLDER_IDENTITY, "mode": "brokered"},
+        "identity": {**_ENTRA_PLACEHOLDER_IDENTITY, "mode": "direct"},
         "agents": {
             "model_id": "us.anthropic.claude-sonnet-4-6",
             "allowed_models": ["us.anthropic.claude-sonnet-4-6"],
@@ -303,6 +376,24 @@ POSTURES: dict[str, dict] = {
             "log_retention_days": 90,
         },
     },
+}
+
+# One line per posture layer; scripts/gen_posture_tiers.py renders these into
+# docs/POSTURE_TIERS.md so the documented names cannot drift from POSTURES.
+POSTURE_DESCRIPTIONS: dict[str, str] = {
+    "dev": (
+        "Workshop lifecycle (`deployment.mode: workshop`): disposable resources, "
+        "every security control opt-in."
+    ),
+    "hardened": (
+        "Workshop lifecycle with VPC networking, CloudTrail alerting, "
+        "traceability and alarms on; the other controls stay opt-in."
+    ),
+    "production": (
+        "Production lifecycle: retained state and every control production "
+        "validation requires, including an enterprise IdP, Cedar `ENFORCE`, "
+        "guardrails, a model allow-list and alarms."
+    ),
 }
 
 # The eight flat preset names, each a journey x topology x posture plus a
@@ -329,7 +420,7 @@ SHORTCUTS: dict[str, dict] = {
         "topology": "federated",
         "posture": "dev",
         "overlay": {
-            "identity": dict(_ENTRA_PLACEHOLDER_IDENTITY),
+            "identity": {**_ENTRA_PLACEHOLDER_IDENTITY, "mode": "direct"},
             "agents": {"pattern": "strands-agent"},
         },
     },
@@ -353,7 +444,7 @@ SHORTCUTS: dict[str, dict] = {
                 "egress_filter": True,
                 "require_guardrails": True,
                 "cedar": {"enabled": True, "mode": "LOG_ONLY"},
-                "org_id": "",
+                "org_id": "o-xxxxxxxxxx",
             },
             "observability": {"alarms": False},
         },
@@ -365,6 +456,151 @@ SHORTCUTS: dict[str, dict] = {
         "overlay": {"agents": {"pattern": "strands-agent"}},
     },
 }
+
+# Migration x production is refused rather than wired through. The migration
+# adapter only proxies to the customer container and never calls Bedrock
+# itself, so there is no guardrail id it could attach. Production requires
+# security.require_guardrails, whose DenyUngovernedInference statement on the
+# runtime role would block every guardrail-less model call the container makes.
+MIGRATION_PRODUCTION_REASON = (
+    "the migration adapter only proxies to the customer container, whose own "
+    "Bedrock calls carry no platform guardrail, so the runtime role's "
+    "DenyUngovernedInference statement (required by production) would block "
+    "every model call; rehearse the migration with deployment.mode workshop "
+    "(docs/MIGRATION_RUNBOOK.md, 'Production mode')"
+)
+
+
+def migration_production_error(mode: str, migration_enabled: bool) -> str | None:
+    """The refusal message for migration with production mode, else None."""
+    if mode == "production" and migration_enabled:
+        return (
+            "migration with deployment.mode 'production' is refused: "
+            + MIGRATION_PRODUCTION_REASON
+        )
+    return None
+
+
+# The Cedar permit the gateway stack deploys (stacks/gateway_stack.py). In
+# ENFORCE mode Cedar's implicit default-deny blocks every tool it does not
+# permit, so coverage is read from that policy itself, never a second list.
+CEDAR_PERMIT_CONTROL = "control-library/cedar/gateway-default"
+CEDAR_PERMIT_CONTROL_ID = "cedar.gateway-default.permit-read"
+# Every Cedar policy the gateway deploys: CfnPolicy construct id -> control id.
+# stacks/gateway_stack.py deploys exactly these and the ENFORCE coverage check
+# (cedar_permitted_tools) reads exactly these, so the two cannot drift.
+CEDAR_POLICY_CONTROLS: dict[str, str] = {"PermitReadTools": CEDAR_PERMIT_CONTROL_ID}
+# Gateway tool actions are AgentCore::Action::"<target>___<tool>".
+_CEDAR_TOOL_ACTION_RE = re.compile(r'Action::"([^"]+?)___')
+# A permit whose head leaves action unconstrained covers every tool.
+_CEDAR_ANY_ACTION_RE = re.compile(r"permit\s*\(\s*principal[^,]*,\s*action\s*[,)]")
+_COVERAGE_GATEWAY_ARN = (
+    "arn:aws:bedrock-agentcore:us-east-1:111111111111:gateway/coverage-check"
+)
+
+
+def cedar_permitted_tools(policy_text: str | None = None) -> frozenset[str] | None:
+    """Gateway targets the deployed Cedar permit covers; None means all.
+
+    Without ``policy_text`` every control in CEDAR_POLICY_CONTROLS (the
+    policies the gateway stack deploys) is loaded and their coverage merged.
+    """
+    if policy_text is None:
+        from infra_utils.policy_loader import load_control_text
+
+        policy_text = "\n".join(
+            load_control_text(control_id, {"gateway_arn": _COVERAGE_GATEWAY_ARN})
+            for control_id in CEDAR_POLICY_CONTROLS.values()
+        )
+    if _CEDAR_ANY_ACTION_RE.search(policy_text):
+        return None
+    return frozenset(_CEDAR_TOOL_ACTION_RE.findall(policy_text))
+
+
+TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
+
+
+def known_gateway_tools(tools_dir: Path = TOOLS_DIR) -> list[str]:
+    """Bare gateway.tools names: sample-tool plus every tools/<dir> that
+    ships a tool_spec.json (underscores become dashes)."""
+    names = {"sample-tool"}
+    if tools_dir.is_dir():
+        for spec in tools_dir.glob("*/tool_spec.json"):
+            names.add(spec.parent.name.replace("_", "-"))
+    return sorted(names)
+
+
+def gateway_tool_errors(tools: list, known: list[str] | None = None) -> list[str]:
+    """Errors for an empty gateway.tools list or unknown bare tool names."""
+    if not tools:
+        return [
+            (
+                "gateway.tools is empty: list at least one tool (for example "
+                "[sample-tool]) or omit the key for the sample-tool default"
+            )
+        ]
+    known = known if known is not None else known_gateway_tools()
+    unknown = [t for t in tools if isinstance(t, str) and t not in known]
+    if unknown:
+        return [
+            (
+                f"gateway.tools: unknown tool name(s) {', '.join(unknown)}; known "
+                f"names: {', '.join(known)} (declare any other target as a block "
+                "with name and type)"
+            )
+        ]
+    return []
+
+
+def cedar_findings(
+    *,
+    enabled: bool,
+    mode: str,
+    tool_names: list[str],
+    production: bool,
+    permitted_tools: frozenset[str] | None | Literal["deployed"] = "deployed",
+) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for the Cedar settings against the gateway tools.
+
+    ENFORCE without the engine is an error. ENFORCE with tools the deployed
+    permit does not cover is an error in production and a warning in
+    workshop. ``permitted_tools`` defaults to the deployed policy's coverage
+    (cedar_permitted_tools); None means every tool is covered.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if mode == "ENFORCE" and not enabled:
+        errors.append(
+            "security.cedar.mode ENFORCE requires security.cedar.enabled: true; "
+            "with the policy engine disabled the setting does nothing"
+        )
+    if enabled and mode == "ENFORCE":
+        covered = (
+            cedar_permitted_tools()
+            if permitted_tools == "deployed"
+            else permitted_tools
+        )
+        uncovered = [] if covered is None else sorted(set(tool_names) - covered)
+        if uncovered:
+            deployed = ", ".join(CEDAR_POLICY_CONTROLS.values())
+            message = (
+                "security.cedar.mode ENFORCE denies every gateway tool without a "
+                f"Cedar permit: {', '.join(uncovered)}. The deployed Cedar "
+                "policies (CEDAR_POLICY_CONTROLS in infra_utils/platform_config.py: "
+                f"{deployed}) cover only "
+                f"{', '.join(sorted(covered)) or 'no tools'}. To permit a tool, "
+                "either (1) add its actions "
+                '(AgentCore::Action::"<target>___<tool>") to the permit '
+                f"{CEDAR_PERMIT_CONTROL_ID} in {CEDAR_PERMIT_CONTROL}, or (2) add "
+                "a new Cedar control under control-library/cedar/ and register "
+                "its control id in CEDAR_POLICY_CONTROLS in "
+                "infra_utils/platform_config.py (stacks/gateway_stack.py deploys "
+                "every entry and this check reads them); then synthesize again. "
+                "Otherwise remove the tools or keep mode LOG_ONLY"
+            )
+            (errors if production else warnings).append(message)
+    return errors, warnings
+
 
 # Partial combinations (any subset of journey/topology/posture/runner) that
 # are refused outright, each with the reason shown to the user.
@@ -382,6 +618,10 @@ REFUSE: list[dict] = [
             "the multi-agent journey uses a claude-sdk-* pattern, which cannot "
             "attach the Bedrock Guardrail the production posture requires"
         ),
+    },
+    {
+        "when": {"journey": "migration", "posture": "production"},
+        "reason": MIGRATION_PRODUCTION_REASON,
     },
 ]
 
@@ -561,7 +801,9 @@ class DeploymentConfig(BaseModel):
 
     mode — workshop preserves the accelerator's disposable defaults;
         production enables retained state and requires the controls enforced
-        by PlatformConfig._production_controls_are_complete.
+        by PlatformConfig._production_controls_are_complete. This key is the
+        source of truth: a differing DEPLOYMENT_MODE / -c deployment_mode is
+        refused unless -c allow_mode_override=true (resolve_deployment_mode).
     centralized — everything in platform_account (the default).
     distributed — each team/workload account runs its own full copy of this
         file; platform_account binds that copy to its intended account and org
@@ -662,6 +904,19 @@ def deployment_placeholders(deployment: DeploymentConfig) -> list[str]:
                 f"{field} is a placeholder ({value!r}): copy the value from the "
                 "platform account's `deploy.sh export` output"
             )
+    s = fed.m2m_client_secret_name
+    if s and (
+        _SENTINEL_RE.search(s)
+        or not _SECRET_NAME_RE.match(s)
+        or _JWT_RE.match(s)
+        or _BLOB_RE.match(s)
+    ):
+        # The value is deliberately not echoed: it may BE the secret.
+        out.append(
+            "deployment.federation.m2m_client_secret_name is a placeholder or "
+            "looks like a secret VALUE (not shown): it must be the Secrets "
+            "Manager NAME in the workload account, e.g. agentcore/platform-m2m"
+        )
     return out
 
 
@@ -677,10 +932,20 @@ class UseCaseClientApp(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+# IdPs whose identity.mode resolves to direct when the key is omitted. Okta
+# direct is supported (live evidence pending) but stays opt-in through an
+# explicit mode: direct, so existing brokered Okta stacks do not switch.
+# Ping has no direct mode.
+_DIRECT_DEFAULT_IDPS = frozenset({"entra_id"})
+
+
 class IdentityConfig(BaseModel):
     """Who issues the tokens the platform trusts.
 
-    brokered (default) — Cognito is the issuer; a corporate IdP, when set,
+    Omitted mode resolves per IdP: direct for entra_id, brokered for cognito,
+    okta and ping. An explicit mode is always honoured unchanged.
+
+    brokered — Cognito is the issuer; a corporate IdP, when set,
         is federated THROUGH it (users sign in at the IdP, Cognito mints the
         token). One issuer whatever the IdP, platform-owned M2M clients,
         works with no IdP at all.
@@ -688,7 +953,10 @@ class IdentityConfig(BaseModel):
         deployed. Gateway and runtimes validate the IdP's tokens by audience
         (Entra tokens carry `aud`/`azp`, not Cognito's `client_id`), and the
         M2M credential is the same app registration's client secret.
-        Supported for entra_id; okta/ping stay brokered for now.
+        Supported for entra_id and okta; ping stays brokered for now. Okta
+        needs a custom authorization server (issuer path /oauth2/<id>), its
+        audience (`audience`) and a custom scope for machine tokens
+        (`m2m_scope`).
     """
 
     idp: Literal["cognito", "entra_id", "okta", "ping"] = "cognito"
@@ -721,6 +989,12 @@ class IdentityConfig(BaseModel):
     # A misspelt identity key would otherwise be ignored, and the sign-in it
     # meant to configure would silently not exist.
     model_config = {"extra": "forbid"}
+    # Okta direct mode: the authorization server's audience (the token `aud`)
+    # and the custom scope requested with client_credentials.
+    audience: str = ""
+    m2m_scope: str = ""
+    # True when mode was omitted and resolved to direct from the IdP default.
+    _mode_defaulted: bool = PrivateAttr(default=False)
 
     @property
     def direct_issuer_url(self) -> str:
@@ -739,16 +1013,30 @@ class IdentityConfig(BaseModel):
     def direct_m2m_scope(self) -> str:
         """client_credentials scope in direct mode: the app's own `.default`,
         so the token's audience is the app itself (Entra rejects a missing
-        scope outright)."""
+        scope outright). Okta: the custom scope defined on the authorization
+        server."""
+        if self.idp == "okta":
+            return self.m2m_scope
         return f"{self.client_id}/.default"
+
+    @property
+    def direct_audience(self) -> str:
+        """The `aud` the authorizers pin in direct mode: Okta tokens carry the
+        authorization server's audience, Entra tokens the app's client id."""
+        if self.idp == "okta":
+            return self.audience
+        return self.client_id
 
     @model_validator(mode="after")
     def _federated_idp_fields(self) -> IdentityConfig:
-        if self.mode == "direct" and self.idp != "entra_id":
+        if "mode" not in self.model_fields_set and self.idp in _DIRECT_DEFAULT_IDPS:
+            self.mode = "direct"
+            self._mode_defaulted = True
+        if self.mode == "direct" and self.idp not in ("entra_id", "okta"):
             raise ValueError(
-                f"identity.mode 'direct' is supported for idp 'entra_id' today; "
-                f"idp {self.idp!r} deploys brokered (through Cognito). Set mode: "
-                "brokered or switch the IdP."
+                f"identity.mode 'direct' is supported for idp 'entra_id' and "
+                f"'okta' today; idp {self.idp!r} deploys brokered (through "
+                "Cognito). Set mode: brokered or switch the IdP."
             )
         if self.idp == "entra_id" and not self.tenant_id:
             raise ValueError("idp 'entra_id' requires identity.tenant_id")
@@ -769,14 +1057,87 @@ class IdentityConfig(BaseModel):
                 "identity.group_claim maps a brokered external IdP's claim into "
                 "the user pool; it needs idp entra_id, okta or ping with mode "
                 "brokered"
+                + (
+                    " (an omitted identity.mode resolves to direct for entra_id: "
+                    "set mode: brokered)"
+                    if self._mode_defaulted
+                    else ""
+                )
             )
         if self.group_map and not self.group_claim:
             raise ValueError(
                 "identity.group_map needs identity.group_claim: the IdP claim "
                 "its values come from"
             )
+        if self.mode == "direct" and self.idp == "okta":
+            errors = _okta_direct_errors(self)
+            if errors:
+                raise ValueError("\n".join(errors))
         _refuse_placeholders(identity_placeholders(self))
+        # Every entry point (design, doctor, build via app.py) loads the
+        # config through this model, so the upgrade warning is printed
+        # before any stack can change.
+        emit_identity_mode_warnings(self)
         return self
+
+
+def _okta_direct_errors(identity: IdentityConfig) -> list[str]:
+    """What Okta direct mode needs beyond the brokered fields."""
+    errors: list[str] = []
+    if not re.search(r"/oauth2/[^/]+", urlparse(identity.issuer_url).path):
+        errors.append(
+            f"identity.issuer_url {identity.issuer_url!r} is not an Okta custom "
+            "authorization server: direct mode needs "
+            "https://<org>.okta.com/oauth2/default or /oauth2/<authServerId> "
+            "(Okta admin > Security > API > Authorization Servers > Issuer URI). "
+            "Tokens from the org authorization server (https://<org>.okta.com) "
+            "are only for Okta's own APIs and cannot be validated by third parties"
+        )
+    if not identity.audience:
+        errors.append(
+            "idp 'okta' with mode 'direct' requires identity.audience (Okta "
+            "admin > Security > API > Authorization Servers > <server> > "
+            "Settings > Audience, e.g. api://default)"
+        )
+    if not identity.m2m_scope:
+        errors.append(
+            "idp 'okta' with mode 'direct' requires identity.m2m_scope (a custom "
+            "scope on that authorization server, Okta admin > Security > API > "
+            "Authorization Servers > <server> > Scopes, e.g. agentcore.invoke)"
+        )
+    return errors
+
+
+# Messages already printed in this process: one load path may validate the
+# same identity block more than once.
+_EMITTED_MODE_WARNINGS: set[str] = set()
+
+
+def identity_mode_warnings(identity: IdentityConfig) -> list[str]:
+    """Warn when an omitted identity.mode resolved to direct (the default
+    used to be brokered for every IdP). An explicit IDP_MODE override in the
+    environment decides the effective mode, so it does not warn."""
+    if not identity._mode_defaulted or identity.mode != "direct":
+        return []
+    if os.environ.get("IDP_MODE"):
+        return []
+    return [
+        (
+            f"identity.mode is not set: it now resolves to 'direct' for idp "
+            f"{identity.idp!r}. A stack deployed earlier in brokered mode will "
+            "change on the next build unless platform.yaml pins "
+            "`identity.mode: brokered`."
+        )
+    ]
+
+
+def emit_identity_mode_warnings(identity: IdentityConfig) -> None:
+    """Print identity_mode_warnings on stderr, once per message per process."""
+    for message in identity_mode_warnings(identity):
+        if message in _EMITTED_MODE_WARNINGS:
+            continue
+        _EMITTED_MODE_WARNINGS.add(message)
+        print(f"[WARN] {message}", file=sys.stderr)
 
 
 def identity_placeholders(identity: IdentityConfig) -> list[str]:
@@ -801,6 +1162,19 @@ def identity_placeholders(identity: IdentityConfig) -> list[str]:
             f"identity.issuer_url is a placeholder ({u!r}): put your IdP's https "
             "issuer URL here (Okta: https://<org>.okta.com/oauth2/default)"
         )
+    a = identity.audience
+    if a and _SENTINEL_RE.search(a):
+        out.append(
+            f"identity.audience is a placeholder ({a!r}): put your Okta "
+            "authorization server's audience here (Security > API > "
+            "Authorization Servers > Settings > Audience)"
+        )
+    m = identity.m2m_scope
+    if m and _SENTINEL_RE.search(m):
+        out.append(
+            f"identity.m2m_scope is a placeholder ({m!r}): put the custom scope "
+            "defined on your Okta authorization server here (Scopes tab)"
+        )
     s = identity.client_secret_name
     if s and (
         _SENTINEL_RE.search(s)
@@ -820,6 +1194,19 @@ def identity_placeholders(identity: IdentityConfig) -> list[str]:
 MEMORY_STRATEGIES = ("semantic", "summary", "user_preference")
 
 
+def to_env(config: PlatformConfig) -> dict[str, str]:
+    """platform.yaml -> the environment names deploy.sh and app.py read (see
+    _base_env), plus identity.audience / identity.m2m_scope as IDP_AUDIENCE /
+    IDP_M2M_SCOPE when set, so `deploy.sh verify` and
+    scripts/check_identity.py get the Okta direct-mode values from the file."""
+    env = _base_env(config)
+    if config.identity.audience:
+        env["IDP_AUDIENCE"] = config.identity.audience
+    if config.identity.m2m_scope:
+        env["IDP_M2M_SCOPE"] = config.identity.m2m_scope
+    return env
+
+
 class MemoryConfig(BaseModel):
     model_config = {"extra": "forbid"}
     long_term: bool = False
@@ -827,6 +1214,8 @@ class MemoryConfig(BaseModel):
     # long_term). [] is short-term only: a strategy extracts every stored event.
     strategies: list[Literal[MEMORY_STRATEGIES]] | None = None  # type: ignore[valid-type]
     event_expiry_days: int = Field(default=30, ge=1, le=365)
+    top_k: int = Field(default=10, ge=1, le=100)
+    relevance_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def _strategies(self) -> MemoryConfig:
@@ -1129,11 +1518,162 @@ class PeopleGatewayConfig(BaseModel):
         return self
 
 
+# An existing AgentCore Identity credential provider in a token vault.
+_PROVIDER_ARN_RE = re.compile(
+    r"^arn:aws[a-z-]*:bedrock-agentcore:[a-z]{2}(-[a-z]+)+-\d:\d{12}:"
+    r"token-vault/[A-Za-z0-9_-]+/"
+    r"(?P<kind>apikeycredentialprovider|oauth2credentialprovider)/[A-Za-z0-9_.-]+$"
+)
+_PROVIDER_KIND = {
+    "api_key": "apikeycredentialprovider",
+    "oauth": "oauth2credentialprovider",
+}
+
+
+def read_openapi_schema(path: str) -> dict:
+    """Parse a local OpenAPI file (JSON by suffix, YAML otherwise)."""
+    text = Path(path).read_text()
+    doc = json.loads(text) if path.endswith(".json") else yaml.safe_load(text)
+    if not isinstance(doc, dict) or not ({"openapi", "swagger"} & set(doc)):
+        raise ValueError("not an OpenAPI document (no top-level 'openapi' key)")
+    return doc
+
+
+class CredentialProviderConfig(BaseModel):
+    """Outbound auth for an OpenAPI target: an existing provider, by ARN."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["api_key", "oauth"]
+    arn: str
+    scopes: list[str] = Field(default_factory=list)
+
+    @field_validator("arn")
+    @classmethod
+    def _arn_shape(cls, v: str) -> str:
+        if not _PROVIDER_ARN_RE.fullmatch(v):
+            raise ValueError(
+                f"not an AgentCore Identity credential provider ARN: {v!r}. "
+                "Expected arn:aws:bedrock-agentcore:<region>:<account>:token-vault/"
+                "<vault>/(apikeycredentialprovider|oauth2credentialprovider)/<name>"
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _kind_matches_type(self) -> CredentialProviderConfig:
+        errors: list[str] = []
+        kind = _PROVIDER_ARN_RE.fullmatch(self.arn).group("kind")
+        if kind != _PROVIDER_KIND[self.type]:
+            errors.append(
+                f"credential_provider.type {self.type!r} needs a "
+                f"{_PROVIDER_KIND[self.type]} ARN, got a {kind} ARN"
+            )
+        if self.scopes and self.type != "oauth":
+            errors.append("credential_provider.scopes apply only to type 'oauth'")
+        if errors:
+            raise ValueError("\n".join(errors))
+        return self
+
+
+class GatewayTarget(BaseModel):
+    """One typed gateway target. Relative paths resolve from the repo root."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$", max_length=48)
+    type: Literal["lambda", "openapi"]
+    # lambda: handler directory (default tools/<name>) and its tool schema
+    # (default <source_dir>/tool_spec.json, the CloudFormation PascalCase list).
+    source_dir: str = ""
+    tool_spec: str = ""
+    env_vars: dict[str, str] = Field(default_factory=dict)
+    # openapi: local spec inlined at synth, plus the outbound credential.
+    schema_path: str = ""
+    credential_provider: CredentialProviderConfig | None = None
+
+    @model_validator(mode="after")
+    def _fields_match_type(self) -> GatewayTarget:
+        where = f"gateway target {self.name!r}"
+        errors: list[str] = []
+        if self.type == "lambda":
+            for field in ("schema_path", "credential_provider"):
+                if getattr(self, field):
+                    errors.append(f"{where}: {field} is only for type 'openapi'")
+            self.source_dir = self.source_dir or f"tools/{self.name.replace('-', '_')}"
+            self.tool_spec = self.tool_spec or f"{self.source_dir}/tool_spec.json"
+            if not Path(self.tool_spec).is_file():
+                errors.append(
+                    f"{where}: tool_spec {self.tool_spec!r} is not a file "
+                    "(the Lambda's tool schema)"
+                )
+        else:
+            for field in ("source_dir", "tool_spec", "env_vars"):
+                if getattr(self, field):
+                    errors.append(f"{where}: {field} is only for type 'lambda'")
+            if not self.schema_path:
+                errors.append(f"{where}: type 'openapi' requires schema_path")
+            elif not Path(self.schema_path).is_file():
+                errors.append(
+                    f"{where}: schema_path {self.schema_path!r} is not a file"
+                )
+            else:
+                try:
+                    read_openapi_schema(self.schema_path)
+                except (ValueError, yaml.YAMLError) as exc:
+                    errors.append(f"{where}: schema_path {self.schema_path!r}: {exc}")
+            if self.credential_provider is None:
+                errors.append(
+                    f"{where}: type 'openapi' requires credential_provider "
+                    "(type and arn of an AgentCore Identity credential provider)"
+                )
+        if errors:
+            raise ValueError("\n".join(errors))
+        return self
+
+
+def gateway_tool_configs(
+    tools: list[str | GatewayTarget], defaults: dict[str, dict]
+) -> dict[str, dict]:
+    """gateway.tools -> the tool_configs mapping GatewayStack consumes.
+
+    A bare name in ``defaults`` (sample-tool) is passed through unchanged; any
+    other bare name is a Lambda under tools/<name> with its tool_spec.json.
+    """
+    configs: dict[str, dict] = {}
+    for entry in tools:
+        if isinstance(entry, str):
+            if entry in defaults:
+                configs[entry] = copy.deepcopy(defaults[entry])
+                continue
+            entry = GatewayTarget(name=entry, type="lambda")
+        if entry.type == "lambda":
+            spec = json.loads(Path(entry.tool_spec).read_text())
+            if not isinstance(spec, list):
+                raise ValueError(
+                    f"{entry.tool_spec}: tool_spec must be a JSON list of tools"
+                )
+            configs[entry.name] = {
+                "type": "lambda",
+                "source_dir": entry.source_dir,
+                "env_vars": dict(entry.env_vars),
+                "tool_schema": spec,
+            }
+        else:
+            configs[entry.name] = {
+                "type": "openapi",
+                "openapi_schema": json.dumps(read_openapi_schema(entry.schema_path)),
+                "credential_provider": entry.credential_provider.model_dump(),
+            }
+    return configs
+
+
 class GatewayConfig(BaseModel):
     model_config = {"extra": "forbid"}
     # auto = on where the built-in connector exists (WEB_SEARCH_REGIONS).
     web_search: Literal["auto", "on", "off"] = "auto"
-    tools: list[str] = Field(default_factory=lambda: ["sample-tool"])
+    # A bare name is a Lambda tool (the sample-tool default or tools/<name>/);
+    # a block is a typed target (lambda or openapi), see GatewayTarget.
+    tools: list[str | GatewayTarget] = Field(default_factory=lambda: ["sample-tool"])
     interceptor_extensions: list[InterceptorExtension] = Field(default_factory=list)
     # The people Gateway, off by default (PeopleGatewayConfig).
     people: PeopleGatewayConfig = Field(default_factory=PeopleGatewayConfig)
@@ -1167,6 +1707,17 @@ class GatewayConfig(BaseModel):
         if isinstance(v, bool):
             return "on" if v else "off"
         return v
+
+    @model_validator(mode="after")
+    def _unique_target_names(self) -> GatewayConfig:
+        names = [t if isinstance(t, str) else t.name for t in self.tools]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            raise ValueError(
+                f"gateway.tools: duplicate target names {dupes}; each target "
+                "needs a unique name"
+            )
+        return self
 
 
 class CedarConfig(BaseModel):
@@ -1272,6 +1823,24 @@ class SecurityConfig(BaseModel):
             raise ValueError(f"name the target in full, `<target>___<tool>`: {bad}")
         return v
 
+    @model_validator(mode="before")
+    @classmethod
+    def _org_id_from_environment(cls, data):
+        # An exported ORG_ID fills an org_id the manifest leaves empty or sets
+        # to a placeholder (the security-focused preset ships o-xxxxxxxxxx, and
+        # its documented flow is `export ORG_ID=...`). This runs before the
+        # placeholder check, so the preset deploys with a real exported id. A
+        # real manifest value is never replaced here; apply_environment_overrides
+        # applies the usual env-over-manifest precedence afterwards. deploy.sh
+        # also retries with the ORG_ID saved in workshop.env on the missing-org
+        # failure. The value is shape- and placeholder-checked either way.
+        if isinstance(data, dict) and data.get("resource_policies"):
+            current = str(data.get("org_id") or "")
+            env_org = os.environ.get("ORG_ID", "")
+            if env_org and (not current or _SENTINEL_RE.search(current)):
+                data = {**data, "org_id": env_org}
+        return data
+
     @field_validator("org_id")
     @classmethod
     def _org_id_shape(cls, v: str) -> str:
@@ -1300,10 +1869,40 @@ class SecurityConfig(BaseModel):
                 "security.traceability needs security.cloudtrail_alerting: the "
                 "alert rule only fires on CloudTrail management events"
             )
+        # The Memory resource policy cannot render without an org id. Routed
+        # through the placeholder gate so destroy (which allows placeholders)
+        # never needs it; a real deploy fails closed here.
+        if self.resource_policies and not self.org_id:
+            _refuse_placeholders(
+                [
+                    (
+                        "security.resource_policies requires security.org_id: set "
+                        "it to your AWS Organizations id (o-...). Find it with: aws "
+                        "organizations describe-organization --query Organization.Id"
+                    )
+                ]
+            )
         return self
 
 
 def security_org_placeholders(org_id: str) -> list[str]:
+    """Sentinel org ids, including the o-xxxxxxxxxx the security-focused
+    preset ships so the user has to set it."""
+    out = list(_security_org_base_placeholders(org_id))
+    if (
+        org_id
+        and _SENTINEL_RE.search(org_id)
+        and not any("security.org_id" in m for m in out)
+    ):
+        out.append(
+            f"security.org_id is a placeholder ({org_id!r}): set it to your AWS "
+            "Organizations id. Find it with: aws organizations "
+            "describe-organization --query Organization.Id"
+        )
+    return out
+
+
+def _security_org_base_placeholders(org_id: str) -> list[str]:
     if org_id and re.search(r"replace|example|changeme", org_id, re.IGNORECASE):
         return [
             (
@@ -2507,6 +3106,49 @@ def _discover(root: Path, model):
     return found
 
 
+# A use case kept in its own repository is listed in use-cases/catalog.yaml: where
+# to get it and the release tested against this platform. The docs link to it
+# whether or not it is installed (scripts/gen_use_case_index.py), and config load
+# names the command that installs it.
+USE_CASE_CATALOG = USE_CASES_DIR / "catalog.yaml"
+
+
+class CatalogEntry(BaseModel):
+    name: str = Field(pattern=r"^[a-z][a-z0-9-]{2,40}$")
+    summary: str
+    # What a reader choosing a sample needs: what it does, and for whom. The README's
+    # sample table shows it.
+    description: str
+    repo: str = Field(pattern=r"^https://\S+[^/\s]$")  # no trailing slash
+    repo_title: str | None = None  # the repository's product name, if it has one
+    ref: str = Field(pattern=r"^[A-Za-z0-9._/-]+$")  # the tag or branch tested here
+    docs: UseCaseDocs  # paths relative to the repository's root
+
+    model_config = {"extra": "forbid"}
+
+    @property
+    def install(self) -> str:
+        return f"./scripts/deploy.sh usecase add {self.repo} --ref {self.ref}"
+
+
+class UseCaseCatalog(BaseModel):
+    use_cases: list[CatalogEntry] = Field(default_factory=list)
+
+    model_config = {"extra": "forbid"}
+
+
+@functools.cache
+def load_use_case_catalog(path: Path = USE_CASE_CATALOG) -> dict[str, CatalogEntry]:
+    """{name: entry} from the catalog; {} without one. Cached like discover_use_cases."""
+    if not path.is_file():
+        return {}
+    entries = UseCaseCatalog.model_validate(yaml.safe_load(path.read_text()) or {})
+    found = {e.name: e for e in entries.use_cases}
+    if len(found) != len(entries.use_cases):
+        raise ValueError(f"{path}: a use case is listed twice")
+    return found
+
+
 # ── Layers ──
 # A layer sits between the platform and the use cases: shared resources several
 # use cases build on (layers/<name>/), deployed after core and before any use
@@ -2644,6 +3286,8 @@ class PlatformConfig(BaseModel):
         if not places:
             return raw
         missing = sorted({name for name, _ in places})
+        catalog = load_use_case_catalog()
+        known = [catalog[n] for n in missing if n in catalog]
         raise ValueError(
             f"use case(s) not installed: {', '.join(missing)} (no "
             "use-cases/<name>/manifest.yaml). platform.yaml still names "
@@ -2654,6 +3298,7 @@ class PlatformConfig(BaseModel):
             "putting its folder back under use-cases/<name>/. Installed: "
             + (", ".join(sorted(installed)) or "none")
             + "."
+            + "".join(f"\nTo install {e.name}: {e.install}" for e in known)
         )
 
     @field_validator("layers")
@@ -2814,6 +3459,17 @@ class PlatformConfig(BaseModel):
                 "agents.pattern none builds no orchestrator, and a migration deploys "
                 "as one: set agents.pattern, or remove the migration block"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _migration_refuses_production(self) -> PlatformConfig:
+        # Same rule app.py and preflight apply, enforced at validation so
+        # `python -m infra_utils.platform_config` and synth agree.
+        error = migration_production_error(
+            self.deployment.mode, self.migration is not None
+        )
+        if error:
+            raise ValueError(error)
         return self
 
     @model_validator(mode="after")
@@ -3061,7 +3717,8 @@ class PlatformConfig(BaseModel):
         role = self.federated_role(account)
         prefix = f"{self.project}-{self.environment}"
         stacks: list[str] = []
-        if self.security.networking:
+        # The VPC only hosts agent runtimes: none on a federated platform side.
+        if self.security.networking and role != "platform":
             stacks.append(f"{prefix}-networking")
         if self.security.cloudtrail_alerting:
             stacks.append(f"{prefix}-security")
@@ -3234,6 +3891,8 @@ def apply_environment_overrides(
             "agents",
             "orchestrator_runtime_generation",
         ),
+        "LTM_TOP_K": ("agents", "memory", "top_k"),
+        "LTM_RELEVANCE_SCORE": ("agents", "memory", "relevance_score"),
         "MEMORY_EVENT_EXPIRY_DAYS": ("agents", "memory", "event_expiry_days"),
         "LOG_RETENTION_DAYS": ("observability", "log_retention_days"),
         "SPAN_RETENTION_DAYS": ("observability", "span_retention_days"),
@@ -3254,9 +3913,24 @@ def allowed_model_resources(models: list[str]) -> list[str]:
     Foundation-model ARNs get a trailing '*' because Bedrock model ids carry
     version/context-window suffixes ('-v1:0', ':0:200k') that configs
     commonly omit.
+
+    A `global.` profile is authorized against three resources (AWS docs,
+    "Global cross-Region inference" IAM policy example:
+    https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html):
+    the profile ARN, the Regional foundation model, and the foundation model
+    with an empty Region (global routing). The geo-prefix match below only
+    covers 2-4 letter prefixes, so `global.` is handled first.
     """
     resources: list[str] = []
     for m in models:
+        if m.startswith("global."):
+            base = m[len("global.") :]
+            resources += [
+                f"arn:aws:bedrock:*:*:inference-profile/{m}",
+                f"arn:aws:bedrock:*::foundation-model/{base}*",
+                f"arn:aws:bedrock:::foundation-model/{base}*",
+            ]
+            continue
         prefix_match = re.match(r"^[a-z]{2,4}\.", m)
         base = m[prefix_match.end() :] if prefix_match else m
         if prefix_match and "." in base:
@@ -3267,7 +3941,7 @@ def allowed_model_resources(models: list[str]) -> list[str]:
     return list(dict.fromkeys(resources))  # dedupe, order preserved
 
 
-def to_env(config: PlatformConfig) -> dict[str, str]:
+def _base_env(config: PlatformConfig) -> dict[str, str]:
     """Map the schema onto the env-var names deploy.sh and app.py already use.
 
     Only these names cross the shell boundary; everything else stays in the
@@ -3297,6 +3971,8 @@ def to_env(config: PlatformConfig) -> dict[str, str]:
         "ENABLE_A2A": str(config.agents.a2a).lower(),
         "USE_LONG_TERM_MEMORY": str(config.agents.memory.long_term).lower(),
         "MEMORY_EVENT_EXPIRY_DAYS": str(config.agents.memory.event_expiry_days),
+        "LTM_TOP_K": str(config.agents.memory.top_k),
+        "LTM_RELEVANCE_SCORE": str(config.agents.memory.relevance_score),
         "ENABLE_WEB_SEARCH": str(config.web_search_enabled).lower(),
         "ENABLE_NETWORKING": str(config.security.networking).lower(),
         "ENABLE_SECURITY": str(config.security.cloudtrail_alerting).lower(),
@@ -4295,25 +4971,43 @@ def _main() -> int:
     try:
         config = load_platform_config(args[0])
     except ValidationError as exc:
-        # Messages only — pydantic's str() echoes the offending input, and for
-        # identity.client_secret_name the input may BE the secret.
-        print(f"INVALID: {args[0]}", file=sys.stderr)
-        for err in exc.errors():
-            where = ".".join(str(x) for x in err["loc"]) or "platform.yaml"
-            print(
-                f"  {where}: {err['msg'].removeprefix('Value error, ')}",
-                file=sys.stderr,
-            )
-        return 1
+        return _print_invalid(args[0], exc)
     except Exception as exc:  # noqa: BLE001 — YAML syntax, missing file: print it all
         print(f"INVALID: {args[0]}\n{exc}", file=sys.stderr)
         return 1
     if "--effective-env" in flags:
         try:
             config = apply_environment_overrides(config)
-        except (ValidationError, ValueError) as exc:
-            print(f"INVALID effective environment\n{exc}", file=sys.stderr)
+        except ValidationError as exc:
+            return _print_invalid(f"{args[0]} with environment overrides", exc)
+        except ValueError as exc:
+            print(f"INVALID: {args[0]} with environment overrides", file=sys.stderr)
+            print(f"  {exc}", file=sys.stderr)
             return 1
+    try:
+        return _run_action(flags, config, args[0])
+    except ValueError as exc:
+        # Contract errors (an unlisted federated account, a use case whose
+        # stacks are missing): one clear line, never a traceback.
+        print(f"INVALID: {args[0]}", file=sys.stderr)
+        print(f"  {exc}", file=sys.stderr)
+        return 1
+
+
+def _print_invalid(source: str, exc: ValidationError) -> int:
+    """One line per field. Messages only: pydantic's str() echoes the offending
+    input, and for identity.client_secret_name the input may BE the secret."""
+    print(f"INVALID: {source}", file=sys.stderr)
+    for err in exc.errors():
+        where = ".".join(str(x) for x in err["loc"]) or "platform.yaml"
+        msg = err["msg"].removeprefix("Value error, ")
+        if err.get("type") == "string_pattern_mismatch" and where == "region":
+            msg = "not an AWS Region name such as us-east-1 or eu-west-2"
+        print(f"  {where}: {msg}", file=sys.stderr)
+    return 1
+
+
+def _run_action(flags: set[str], config: PlatformConfig, source: str) -> int:
     if not flags & {"--export", "--design"}:
         # --export is machine-read by deploy.sh with 2>&1; keep it key=value only.
         # --design prints them in the plan.
@@ -4359,7 +5053,7 @@ def _main() -> int:
         print()
         print("\n".join(migration_readiness_lines(config)))
         return 0 if migration_cutover_ready(config) else 1
-    print(f"OK: {args[0]}")
+    print(f"OK: {source}")
     print(config.model_dump_json(indent=2))
     return 0
 

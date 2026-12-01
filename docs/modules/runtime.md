@@ -43,8 +43,9 @@ keep serving the previous pattern's image.
 ## Agent patterns and protocols
 
 `agent_pattern` selects which Dockerfile inside `agent-code/` the
-orchestrator stack builds. Seven patterns: `orchestrator` (default,
-delegating, no tools), `strands-agent`, `langgraph-agent`,
+orchestrator stack builds. Seven patterns: `orchestrator` (default, a
+single Strands agent with no tools that answers from the model and does
+not call the A2A sub-agents), `strands-agent`, `langgraph-agent`,
 `claude-sdk-agent`, `claude-sdk-multi-agent`, `agui-strands-agent`,
 `agui-langgraph-agent`. The A2A sub-agents always build their own
 `code-agent` / `research-agent` Dockerfiles.
@@ -77,7 +78,7 @@ Environment variables injected into the containers (stack-provided first,
 | `PROJECT_NAME`, `ENVIRONMENT`, `COMPONENT_NAME`, `AWS_REGION_NAME`, `SOURCE_HASH` | all | stack |
 | `GUARDRAIL_ID`, `GUARDRAIL_VERSION` | all, only with `require_guardrails` | the baseline guardrail and its published version (`infra_utils/guardrail_policy.py`) |
 | `GATEWAY_URL`, `GATEWAY_CREDENTIAL_PROVIDER_NAME` | orchestrator, research-agent | gateway + identity stacks |
-| `MEMORY_ID`, `USE_LONG_TERM_MEMORY`, `STACK_NAME` | orchestrator | memory stack / config |
+| `MEMORY_ID`, `USE_LONG_TERM_MEMORY`, `LTM_TOP_K`, `LTM_RELEVANCE_SCORE`, `STACK_NAME` | orchestrator | memory stack / config |
 | `COGNITO_ISSUER_URL`, `COGNITO_ALLOWED_CLIENTS` | orchestrator | `agent-code/shared/auth.py` verifies the caller's JSON Web Token (JWT) against the issuer's JSON Web Key Set (JWKS) itself, instead of trusting that the runtime authorizer ran |
 | `MODEL_ID` | all, only when set | config |
 
@@ -98,8 +99,11 @@ can be scoped is scoped (each wildcard in the code says why it exists):
 | `BedrockModels` | Wildcard foundation-model + inference-profile ARNs by default; scoped to `agents.allowed_models` when set. A geo-prefixed entry (`us.`…) emits **both** the profile ARN and the base foundation-model ARN — profile-only scoping breaks invokes |
 | `SSMAccess` | `parameter/{project}/*` only |
 | `AgentCoreInvokeOwnRuntimes` | `InvokeAgentRuntime` on `runtime/{project}_{environment}_*` only: the runtimes `RuntimeStack` names for this deployment, so A2A delegation still works and no runtime role can invoke a SigV4 runtime another stack put behind the Gateway |
-| `AgentCoreAccess` | `*`, **knowingly**: scoping it needs the gateway and memory ARNs. Tracked as its own task — getting it wrong breaks every live-verified path |
-| `AgentCoreOwnWorkloadIdentity` | `CreateWorkloadIdentity` and the `GetWorkloadAccessToken*` actions on this runtime's own workload identity (`<runtime name>-*`) only, so no runtime can create a workload token for another |
+| `AgentCoreAccess` | `*`, **knowingly**: scoping it needs the gateway ARN. Tracked as its own task, because getting it wrong breaks every live-verified path |
+| `AgentCoreMemoryEvents` | The event actions on this deployment's Memory (`memory/{project}_{environment}_memory-*`) only, held to the runtime's actor partition on `bedrock-agentcore:actorId`: a use-case runtime to `uc-<name>:*`, every other runtime refused `uc-*` |
+| `AgentCoreMemoryRecords` | `RetrieveMemoryRecords` on the same Memory, held to the same partition on `bedrock-agentcore:namespace` and `namespacePath`. Every strategy's namespace starts `/users/{actorId}/`, so a use-case runtime may search only `/users/uc-<name>:*`, and every other runtime only `/users/?*` with `/users/uc-*` and the `u` and `uc` stubs refused. No runtime can search above the actor level |
+| `AgentCoreWorkloadIdentity` | `CreateWorkloadIdentity`, `GetWorkloadAccessToken` and `GetWorkloadAccessTokenForJWT` on this runtime's own workload identity (`<runtime name>-*`) only, so no runtime can create a workload token for another. `GetWorkloadAccessTokenForUserId` is absent: it takes an unverified user id |
+| `AgentCoreSdkLocalIdentity` | A2A runtimes only: `CreateWorkloadIdentity` and `GetWorkloadAccessTokenForUserId` on SDK-created `workload-*` identities, the local path `bedrock_agentcore` takes for the Gateway M2M token when the service passes no workload token |
 | `AgentCoreTokenVaultOwnProviders`, `AgentCoreIdentityTokenVaultSecrets` | `GetResourceOauth2Token` on the providers listed in `credential_provider_names`, and `secretsmanager:GetSecretValue` on `bedrock-agentcore-identity!default/oauth2/<provider>-*` for those alone. The vault is shared by every runtime in the account, so `*` would let any runtime create any provider's token. The orchestrator declares the Gateway machine-to-machine (M2M) provider and the configured three-legged OAuth (3LO) providers, `research-agent` the Gateway one, `code-agent` none; without its grant the gateway Model Context Protocol (MCP) token fetch fails and Strands aborts loading tools |
 
 With `require_guardrails`: `ApplyBaselineGuardrail` allows

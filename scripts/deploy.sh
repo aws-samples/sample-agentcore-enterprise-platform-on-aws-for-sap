@@ -40,9 +40,11 @@ fi
 #   ./deploy.sh migrate cutover plan|readiness
 #   ./deploy.sh design [--profile PROFILE]    # Design: manifest + plan, nothing deployed
 #   ./deploy.sh design --journey J --topology T --posture P [--region R]
+#     P: dev | hardened | production. Tiers in docs/POSTURE_TIERS.md: dev is workshop;
+#     secure is hardened plus Cedar, egress filter, guardrails, resource policies, model allow-list.
 #   ./deploy.sh build                          # Build:  = deploy
 #   ./deploy.sh usecase new NAME | list        # Build:  scaffold a use case
-#   ./deploy.sh usecase add GIT-URL|PATH [--ref REF]  # Build: copy one in, merge its config
+#   ./deploy.sh usecase add GIT-URL|PATH [--ref REF] [--replace]  # Build: copy one in (or a newer release over an earlier add), merge its config
 #   ./deploy.sh usecase remove NAME            # Build:  delete its folder and links; no AWS
 #   ./deploy.sh usecase run NAME VERB [ARGS]   # Operate: use-cases/NAME/ops.py VERB
 #   ./deploy.sh layer run NAME VERB [ARGS]     # Operate: layers/NAME/ops.py VERB
@@ -94,13 +96,14 @@ save_config() {
     log_info "Saved answers to $CONFIG_FILE"
 }
 
-# How many stacks named $1 exist and are not deleted. list-stacks paginates and the CLI
-# applies --query to each page, so it prints one count per page ("0\n0"); this sums them.
+# How many stacks named $1 exist and are not deleted. list-stacks paginates; with
+# --output json the CLI applies --query to the merged result, and the sum also holds
+# if it ever prints one count per page ("0\n0").
 live_stack_count() {
     local counts
     counts=$(aws cloudformation list-stacks --region "$AWS_REGION" \
         --query "length(StackSummaries[?StackName=='$1' && StackStatus!='DELETE_COMPLETE'])" \
-        --output text) || return 1
+        --output json) || return 1
     awk '{ for (i = 1; i <= NF; i++) s += $i } END { print s + 0 }' <<<"$counts"
 }
 
@@ -262,19 +265,52 @@ fi
 
 # Placeholders are useful discovery warnings in a read-only migration plan,
 # but no build/deploy/design path may inherit the parity gate's escape hatch.
+DEPLOY_ACTION="${1:-}"
 if [ "${1:-}" = "migrate" ] && [ "${2:-}" = "plan" ]; then
+    export PLATFORM_ALLOW_PLACEHOLDERS=1
+elif [ "${1:-}" = "destroy" ]; then
+    # Tearing down must not depend on placeholders being replaced or the org
+    # id being known; nothing is created.
     export PLATFORM_ALLOW_PLACEHOLDERS=1
 else
     unset PLATFORM_ALLOW_PLACEHOLDERS
 fi
 
+# cd: infra_utils must be importable; this runs before the main-flow cd.
+validate_manifest() {
+    (cd "$PROJECT_DIR" && "$1" -m infra_utils.platform_config --export --effective-env "$PLATFORM_CONFIG" 2>&1)
+}
+
 apply_platform_config() {
     [ -f "$PLATFORM_CONFIG" ] || return 0
     local py="$PROJECT_DIR/.venv/bin/python"
     [ -x "$py" ] || py="python3"
-    local exports key value
-    # cd: infra_utils must be importable; this runs before the main-flow cd.
-    if ! exports=$(cd "$PROJECT_DIR" && "$py" -m infra_utils.platform_config --export --effective-env "$PLATFORM_CONFIG" 2>&1); then
+    local exports key value org="" ok=0
+    if exports=$(validate_manifest "$py"); then
+        ok=1
+    elif [ -z "${ORG_ID:-}" ] \
+        && echo "$exports" | grep -q "security.resource_policies requires security.org_id"; then
+        # The manifest leaves org_id empty. This runs before load_config, so
+        # an ORG_ID saved in workshop.env (platform.yaml > workshop.env >
+        # prompt) has not been read yet: supply it, or prompt as
+        # check_org_id would, then validate again. Only on this failure, so
+        # a saved value never overrides an org_id the manifest sets.
+        if [ -f "$CONFIG_FILE" ]; then
+            org=$(sed -n 's/^ORG_ID=//p' "$CONFIG_FILE" | tail -1)
+        fi
+        if [ -z "$org" ] && [ "${NON_INTERACTIVE:-0}" != "1" ]; then
+            echo ""
+            log_warn "Resource policies are enabled and require your AWS Organizations ID."
+            read -rp "  AWS Organizations ID (o-xxxx): " org
+            if [ -n "$org" ]; then ORG_ID_PROMPTED=1; fi
+        fi
+        if [ -n "$org" ]; then
+            ORG_ID="$org"
+            export ORG_ID
+            if exports=$(validate_manifest "$py"); then ok=1; fi
+        fi
+    fi
+    if [ "$ok" != "1" ]; then
         # Two different failures, two different messages. Missing dependencies:
         # continue without the file. Anything else is the manifest itself
         # (placeholders, a typo'd key): a malformed file must not silently
@@ -335,8 +371,15 @@ if [ "${1:-}" = "doctor" ]; then
         --manifest "$PLATFORM_CONFIG" "$@"
 fi
 
+DEPLOY_ACTION="${1:-deploy}"
 apply_platform_config
 load_config
+
+# destroy still synthesizes the app; the memory stack cannot render resource
+# policies without an org id, and the value is irrelevant to a teardown.
+if [ "$DEPLOY_ACTION" = "destroy" ] && [ "${ENABLE_RESOURCE_POLICIES:-}" = "true" ] && [ -z "${ORG_ID:-}" ]; then
+    export ORG_ID="o-xxxxxxxxxx"
+fi
 
 # ── Configuration ──
 PROJECT_NAME="${PROJECT_NAME:-agentcore-workshop}"
@@ -559,14 +602,68 @@ check_credentials() {
     export CDK_DEFAULT_ACCOUNT="$ACCOUNT_ID"
     export CDK_DEFAULT_REGION="$AWS_REGION"
     validate_deployment_account
+    check_declared_secrets
+}
+
+# ═══════════════════════════════════════════════════════════════
+# Declared secrets (same check as `doctor`, before any stack exists)
+# ═══════════════════════════════════════════════════════════════
+# A missing migration secret used to deploy green; the runtime then failed to
+# start with HTTP 424. Only deploying actions run it (not synth/diff/destroy).
+check_declared_secrets() {
+    case "${DEPLOY_ACTION:-}" in
+        deploy|build|workshop) ;;
+        *) return 0 ;;
+    esac
+    if [ "${PRESCAN_DRY:-0}" = "1" ] || [ ! -f "$PLATFORM_CONFIG" ]; then
+        return 0
+    fi
+    local py="$PROJECT_DIR/.venv/bin/python" rc=0
+    [ -x "$py" ] || py="python3"
+    local args=(--manifest "$PLATFORM_CONFIG" --secrets-only)
+    # A supplied IdP value is upserted by this script before synthesis.
+    if [ -n "${IDP_CLIENT_SECRET:-}" ]; then
+        args+=(--skip-idp-secret)
+    fi
+    log_header "Declared Secrets"
+    (cd "$PROJECT_DIR" && "$py" scripts/preflight.py "${args[@]}") || rc=$?
+    # Exit 3: the manifest could not be loaded, so no secret was checked.
+    # Never treat that as a pass: prepare the venv and retry once, else stop.
+    if [ "$rc" = "3" ] && declare -F setup_venv >/dev/null; then
+        log_warn "Python dependencies missing; preparing the virtual environment before the secret check."
+        setup_venv
+        py="$PROJECT_DIR/.venv/bin/python"
+        [ -x "$py" ] || py="python3"
+        rc=0
+        (cd "$PROJECT_DIR" && "$py" scripts/preflight.py "${args[@]}") || rc=$?
+    fi
+    case "$rc" in
+        0) ;;
+        3) log_error "Declared secrets could not be checked: Python dependencies are not installed."
+           log_error "No stack has been created. Create the virtual environment"
+           log_error "(python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt), then retry."
+           exit 1 ;;
+        *) log_error "Declared secrets are missing or unreadable (names above)."
+           log_error "No stack has been created. Create the secrets, then retry."
+           exit 1 ;;
+    esac
 }
 
 # ═══════════════════════════════════════════════════════════════
 # ORG_ID Validation (fail fast before any CDK command)
 # ═══════════════════════════════════════════════════════════════
 check_org_id() {
+    # destroy never needs the org id.
+    if [ "${DEPLOY_ACTION:-}" = "destroy" ]; then
+        return 0
+    fi
     # enable_resource_policies=true makes the memory stack raise a ValueError
     # mid-deploy when org_id is empty — catch that here instead.
+    local org_prompted=0
+    # Prompted during apply_platform_config: persist it like a prompt here.
+    if [ "${ORG_ID_PROMPTED:-0}" = "1" ]; then
+        org_prompted=1
+    fi
     if [ "${ENABLE_RESOURCE_POLICIES:-}" = "true" ] && [ -z "${ORG_ID:-}" ]; then
         if [ "${NON_INTERACTIVE:-0}" != "1" ]; then
             echo ""
@@ -580,6 +677,23 @@ check_org_id() {
             log_error "(Find it with: aws organizations describe-organization --query Organization.Id --output text)"
             exit 1
         fi
+        org_prompted=1
+    fi
+    # Validate every org id, not only a prompted one: a value from
+    # platform.yaml or the environment (e.g. the security-focused preset's
+    # o-xxxxxxxxxx) must be refused like the Python validator refuses it.
+    if [ -n "${ORG_ID:-}" ]; then
+        if ! [[ "$ORG_ID" =~ ^o-[a-z0-9]{10,32}$ ]]; then
+            log_error "security.org_id '$ORG_ID' is not an AWS Organizations id (o- followed by 10-32 lowercase letters/digits)."
+            exit 1
+        fi
+        if [[ "$ORG_ID" =~ ^o-x{10,}$ ]] || [[ "$ORG_ID" =~ (replace|changeme|example) ]]; then
+            log_error "security.org_id is a placeholder ('$ORG_ID'): set it to your AWS Organizations id."
+            log_error "(Find it with: aws organizations describe-organization --query Organization.Id --output text)"
+            exit 1
+        fi
+    fi
+    if [ "$org_prompted" = "1" ]; then
         export ORG_ID
         save_config
     fi
@@ -2130,7 +2244,7 @@ if [ "$ACTION" = "design" ]; then
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --profile) require_flag_value "--profile" "$#"; shift 2 ;;
-            *) log_error "Unknown option for design: '$1' (valid: --profile PROFILE)"; exit 1 ;;
+            *) log_error "Unknown option for design: '$1' (valid: --profile PROFILE, or --journey J --topology T --posture P [--region R]; plus --dry-run, --yes)"; exit 1 ;;
         esac
     done
     if [ ! -f "$PLATFORM_CONFIG" ]; then
@@ -2485,9 +2599,12 @@ case "$ACTION" in
         echo "Actions (Design → Build → Verify):"
         echo "  doctor             Read-only checks for tools, account, Region, secrets, model, and migration image"
         echo "  design [--profile P]  Write platform.yaml from a preset, validate it, print the plan; deploys nothing"
+        echo "  design --journey J --topology T --posture P  The same, composed from layers. --posture dev is the"
+        echo "                     workshop tier; hardened is less than the secure tier (no Cedar, egress filter,"
+        echo "                     guardrails, resource policies or model allow-list); production (docs/POSTURE_TIERS.md)"
         echo "  build              Deploy what platform.yaml describes (same as deploy)"
         echo "  usecase new NAME   Scaffold use-cases/NAME/ and enable it in platform.yaml; usecase list"
-        echo "  usecase add URL|PATH [--ref REF]  Copy a use case into use-cases/ and add its entries to platform.yaml"
+        echo "  usecase add URL|PATH [--ref REF] [--replace]  Copy a use case into use-cases/ (--replace: over an earlier add) and add its entries to platform.yaml"
         echo "  usecase remove NAME  Delete use-cases/NAME/ and its links; changes no deployment"
         echo "  usecase run NAME VERB [ARGS]  Run an operator command from use-cases/NAME/ops.py"
         echo "  layer run NAME VERB [ARGS]    Run an operator command from layers/NAME/ops.py"

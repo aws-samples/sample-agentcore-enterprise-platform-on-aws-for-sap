@@ -95,9 +95,20 @@ orchestrator and research-agent runtimes, whose
   `secretsmanager:GetSecretValue` on
   `bedrock-agentcore-identity!default/oauth2/*`. Without it, gateway tool
   loading fails and takes the whole agent invocation down with it.
+- The runtime role's workload-identity statement (`AgentCoreWorkloadIdentity`
+  in `stacks/runtime_stack.py`) grants `GetResourceOauth2Token`,
+  `CreateWorkloadIdentity`, `GetWorkloadAccessToken` and
+  `GetWorkloadAccessTokenForJWT` only on the default workload-identity
+  directory, the runtime's own identity
+  (`default/workload-identity/<runtime-name>-*`) and the default token vault —
+  never `"*"`.
 - The unverified-userId token path (`GetWorkloadAccessTokenForUserId`) is
-  denied by an org-level service control policy (SCP) in `control-library/terraform/org-guardrails`, not by this stack
-  — see [Security controls](../SECURITY_CONTROLS.md).
+  not granted to HTTP, MCP or AG-UI runtime roles: those agents receive the
+  caller's workload token from the service. A2A runtimes get no such token
+  (SigV4 inbound), so their role may use it only on SDK-created
+  `workload-*` identities, for the gateway M2M token. It is additionally denied
+  org-wide by a service control policy (SCP) in `control-library/terraform/org-guardrails`, not by
+  this stack — see [Security controls](../SECURITY_CONTROLS.md).
 
 ## Verification
 

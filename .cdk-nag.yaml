@@ -49,7 +49,44 @@ suppressions:
     reason: "aws-cdk-lib's own singleton providers (AwsCustomResource, LogRetention). Their code and runtime are CDK's, set to its NODEJS_LATEST, nodejs24.x, a supported LTS runtime; cdk-nag ranks against every runtime aws-cdk-lib lists, which from 2.277 includes nodejs26.x. They move when aws-cdk-lib moves NODEJS_LATEST, and a provider on any older Node still fails this rule."
     expiration: "2027-05-01"
 
+  - rule: AwsSolutions-L1
+    stacks:
+      - runtime-orchestrator
+    resources:
+      - "BuildTriggerProviderframework*"
+    where: { Runtime: nodejs24.x }
+    reason: "aws-cdk-lib's Provider framework functions (onEvent, isComplete, onTimeout) around the image build waiter. Their code and runtime are CDK's NODEJS_LATEST, nodejs24.x, a supported LTS runtime; they move when aws-cdk-lib moves it, and any older Node still fails this rule."
+    expiration: "2027-05-01"
+  - rule: AwsSolutions-SF2
+    stacks:
+      - runtime-orchestrator
+    resources:
+      - "BuildTriggerProviderwaiterstatemachine*"
+    reason: "The Provider framework's waiter only polls the image build until it finishes; it carries no request traffic for X-Ray to trace, and aws-cdk-lib exposes no tracing option on it. Every event it handles is logged to the stack's BuildWaiterLogs group (AwsSolutions-SF1 holds)."
+    expiration: "2027-05-01"
+
   # ── IAM wildcards (AwsSolutions-IAM5) ───────────────────────────────────────
+  - rule: AwsSolutions-IAM5
+    stacks:
+      - runtime-orchestrator
+    resources: ["BuildTriggerProviderwaiterstatemachineRoleDefaultPolicy*"]
+    applies_to:
+      - "Resource::<BuildTriggerProviderframeworkisComplete*.Arn>:*"
+      - "Resource::<BuildTriggerProviderframeworkonTimeout*.Arn>:*"
+      - "Resource::*"
+    star_actions:
+      - "logs:CreateLogDelivery"
+      - "logs:CreateLogStream"
+      - "logs:GetLogDelivery"
+      - "logs:UpdateLogDelivery"
+      - "logs:DeleteLogDelivery"
+      - "logs:ListLogDeliveries"
+      - "logs:PutLogEvents"
+      - "logs:PutResourcePolicy"
+      - "logs:DescribeResourcePolicies"
+      - "logs:DescribeLogGroups"
+    reason: "aws-cdk-lib's Provider waiter role. It invokes only the framework's own isComplete and onTimeout functions (`:*` is their versions), and the logs actions are the vended-log delivery set Step Functions needs to write to a log group, which IAM accepts only on Resource *."
+    expiration: "2027-05-01"
   - rule: AwsSolutions-IAM5
     stacks:
       - layer-sap

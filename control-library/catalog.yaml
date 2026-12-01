@@ -90,8 +90,8 @@ controls:
       gateway_arn:
         required: true
         description: >-
-          ARN of the Gateway the policy engine is attached to. CreatePolicy rejects a
-          statement whose resource is left open.
+          ARN of the gateway the permit applies to (resource == AgentCore::Gateway::"<arn>").
+          AgentCore rejects a tool-specific permit with an unconstrained resource.
     validate: [cedar]
 
   # ── Item 2: fine-grained VPC endpoint policy (account scope, CDK) ──

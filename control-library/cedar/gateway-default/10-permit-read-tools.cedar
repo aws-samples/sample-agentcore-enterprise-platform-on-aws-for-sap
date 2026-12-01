@@ -10,6 +10,9 @@
 // CreatePolicy refuses an open `resource` ("a wildcard resource was detected"), so the
 // statement is pinned to the one Gateway it is attached to.
 //
+// The resource MUST be constrained: AgentCore rejects a tool-specific permit whose resource
+// is unconstrained. <<gateway_arn>> is injected at deploy time with the gateway's ARN.
+//
 // To extend: add each read/low-risk tool's action to the list below. Do NOT add write,
 // update, delete, or payment tools here — leaving them out keeps them denied by default.
 permit(

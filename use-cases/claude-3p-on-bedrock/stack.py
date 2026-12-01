@@ -53,6 +53,7 @@ from aws_cdk import aws_route53_targets as r53_targets
 from aws_cdk import aws_s3_assets as s3_assets
 from aws_cdk import aws_secretsmanager as secretsmanager
 from aws_cdk import aws_ssm as ssm
+from aws_cdk import custom_resources as cr
 from constructs import Construct
 
 HERE = Path(__file__).resolve().parent
@@ -262,26 +263,51 @@ class Claude3pOnBedrockStack(cdk.Stack):
             )
         )
         source.grant_read(build)
-        # Same build-waiter custom resource the runtime stacks use.
+        # Same build-waiter Provider the runtime stacks use: start the build, then
+        # poll it to completion.
+        trigger_code = _lambda.Code.from_asset(
+            str(REPO_ROOT / "infra_utils"), exclude=["*", "!build_trigger_lambda.py"]
+        )
         trigger = _lambda.Function(
             self,
             "BuildTrigger",
             runtime=_lambda.Runtime.PYTHON_3_13,
-            handler="build_trigger_lambda.handler",
-            code=_lambda.Code.from_asset(str(REPO_ROOT / "infra_utils")),
-            timeout=cdk.Duration.minutes(15),
+            handler="build_trigger_lambda.on_event",
+            code=trigger_code,
+            timeout=cdk.Duration.minutes(1),
             memory_size=256,
         )
-        trigger.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["codebuild:StartBuild", "codebuild:BatchGetBuilds"],
-                resources=[build.project_arn],
-            )
+        wait = _lambda.Function(
+            self,
+            "BuildWait",
+            runtime=_lambda.Runtime.PYTHON_3_13,
+            handler="build_trigger_lambda.is_complete",
+            code=trigger_code,
+            timeout=cdk.Duration.minutes(1),
+            memory_size=256,
         )
+        for fn in (trigger, wait):
+            fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["codebuild:StartBuild", "codebuild:BatchGetBuilds"],
+                    resources=[build.project_arn],
+                )
+            )
+        provider = cr.Provider(
+            self,
+            "BuildTriggerProvider",
+            on_event_handler=trigger,
+            is_complete_handler=wait,
+            query_interval=cdk.Duration.seconds(30),
+            total_timeout=cdk.Duration.minutes(35),  # the build's 30, plus queueing
+        )
+        # A new logical id: CloudFormation refuses to change an existing custom
+        # resource's service token. The old ImageBuild's Delete still reaches
+        # BuildTrigger, whose on_event answers it.
         image_build = cdk.CustomResource(
             self,
-            "ImageBuild",
-            service_token=trigger.function_arn,
+            "ImageBuildProvider",
+            service_token=provider.service_token,
             properties={
                 "ProjectName": build.project_name,
                 "SourceHash": image_tag,  # changes → CloudFormation update → new build

@@ -114,3 +114,56 @@ def test_a_docs_page_must_be_markdown_inside_the_folder(path):
 
     with pytest.raises(ValueError, match="inside the use case's folder"):
         UseCaseDocs(title="x", entry=path)
+
+
+def _catalog(root: Path, name: str) -> None:
+    (root / "use-cases" / "catalog.yaml").write_text(
+        f"use_cases:\n  - name: {name}\n    summary: The {name} process.\n"
+        f"    description: Clears {name} exceptions.\n"
+        f"    repo: https://github.com/example/{name}\n    ref: v1.2.0\n"
+        "    docs: {title: Invoices, entry: README.md, glossary: docs/glossary.md}\n"
+    )
+
+
+def test_a_catalogued_use_case_links_its_repository_installed_or_not(tmp_path):
+    page = _tree(tmp_path)
+    _catalog(tmp_path, "invoices")
+    absent = gen.render(tmp_path)[page][1]
+    assert (
+        "- [Invoices](https://github.com/example/invoices/blob/v1.2.0/README.md) "
+        "(`invoices`): The invoices process.\n" in absent
+    )
+    assert (
+        "(https://github.com/example/invoices/blob/v1.2.0/docs/glossary.md)" in absent
+    )
+    # Installing it changes no platform page.
+    _use_case(tmp_path, "invoices")
+    assert gen.render(tmp_path)[page][1] == absent
+
+
+def test_the_catalog_blocks_describe_each_sample_and_its_install_command(tmp_path):
+    (tmp_path / "use-cases").mkdir()
+    page = tmp_path / "README.md"
+    page.write_text(
+        "<!-- use-cases:begin catalog -->\n<!-- use-cases:end -->\n"
+        "<!-- use-cases:begin install -->\n<!-- use-cases:end -->\n"
+        "<!-- use-cases:begin included -->\n<!-- use-cases:end -->\n"
+    )
+    assert gen.render(tmp_path)[page][1].count("None") == 3
+    _catalog(tmp_path, "invoices")
+    _use_case(tmp_path, "orders")
+    text = gen.render(tmp_path)[page][1]
+    assert (
+        "| Use case | What it does | Repository |\n|---|---|---|\n"
+        "| [Invoices](https://github.com/example/invoices/blob/v1.2.0/README.md) "
+        "| Clears invoices exceptions. "
+        "| [invoices](https://github.com/example/invoices) |\n" in text
+    )
+    assert (
+        "```bash\n# Invoices\n./scripts/deploy.sh usecase add "
+        "https://github.com/example/invoices --ref v1.2.0\n```\n" in text
+    )
+    # included lists only what ships in the checkout, not the catalog.
+    included = text.split("begin included -->\n")[1]
+    assert "(use-cases/orders/walkthrough.md)" in included
+    assert "invoices" not in included

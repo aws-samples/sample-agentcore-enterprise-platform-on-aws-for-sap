@@ -46,6 +46,12 @@ from aws_cdk import (
 from aws_cdk import (
     aws_ssm as ssm,
 )
+from aws_cdk import (
+    aws_stepfunctions as sfn,
+)
+from aws_cdk import (
+    custom_resources as cr,
+)
 from constructs import Construct
 
 from infra_utils.guardrail_policy import (
@@ -63,17 +69,25 @@ from infra_utils.runtime_protocol import (
     resolve_protocol,
 )
 from infra_utils.source_hash import component_image_tag, compute_source_hash
+from stacks.gateway_stack import stack_partition
+
+# CodeBuild image build limit, and the Provider waiter's total timeout, which
+# must cover it (tests/test_destroy_matching.py asserts the relation).
+BUILD_TIMEOUT_MINUTES = 30
+BUILD_WAIT_TIMEOUT_MINUTES = 35
 
 # Memory actor ids under this prefix belong to use cases; see memory_actor_prefix.
 USE_CASE_ACTOR_PREFIX = "uc-"
 ACTOR_ID_KEY = "bedrock-agentcore:actorId"
 NAMESPACE_KEYS = ("bedrock-agentcore:namespace", "bedrock-agentcore:namespacePath")
+#: Every Memory strategy's namespace starts with the actor (stacks/memory_stack.py).
+ACTOR_NAMESPACE = "/users/"
 #: Namespaces a platform runtime may not search: a use case's actors, and the actor
 #: stubs that, read as a prefix, would cover them.
 _USE_CASE_ACTOR_STUBS = (
-    f"*/actors/{USE_CASE_ACTOR_PREFIX}*",
-    "*/actors/u",
-    "*/actors/uc",
+    f"{ACTOR_NAMESPACE}{USE_CASE_ACTOR_PREFIX}*",
+    f"{ACTOR_NAMESPACE}u",
+    f"{ACTOR_NAMESPACE}uc",
 )
 
 # Untracked files a lane or a test run leaves behind; in an asset they change
@@ -328,7 +342,7 @@ class RuntimeStack(cdk.Stack):
                 privileged=True,
                 compute_type=codebuild.ComputeType.SMALL,
             ),
-            timeout=cdk.Duration.minutes(30),
+            timeout=cdk.Duration.minutes(BUILD_TIMEOUT_MINUTES),
             build_spec=codebuild.BuildSpec.from_object(
                 {
                     "version": "0.2",
@@ -369,20 +383,21 @@ class RuntimeStack(cdk.Stack):
                 )
             )
 
-        # ── Build Trigger Lambda (Custom Resource) ──
+        # ── Build Trigger (Provider framework: start + async completion poll) ──
+        # Only the handler ships, so an edit elsewhere in infra_utils does not
+        # redeploy every runtime stack's trigger.
+        trigger_code = _lambda.Code.from_asset(
+            os.path.join(repo_root, "infra_utils"),
+            exclude=["*", "!build_trigger_lambda.py"],
+        )
         trigger_fn = _lambda.Function(
             self,
             "BuildTrigger",
             function_name=f"{prefix}-build-trigger-{component_name}",
             runtime=_lambda.Runtime.PYTHON_3_13,
-            handler="build_trigger_lambda.handler",
-            code=_lambda.Code.from_asset(
-                # Only the handler ships, so an edit elsewhere in infra_utils
-                # does not redeploy every runtime stack's trigger.
-                os.path.join(repo_root, "infra_utils"),
-                exclude=["*", "!build_trigger_lambda.py"],
-            ),
-            timeout=cdk.Duration.minutes(15),
+            handler="build_trigger_lambda.on_event",
+            code=trigger_code,
+            timeout=cdk.Duration.minutes(1),
             memory_size=256,
             # The custom resource invokes this function on the stack's Delete, so its
             # last lines can arrive after the group is deleted and Lambda recreates
@@ -392,11 +407,41 @@ class RuntimeStack(cdk.Stack):
                 self, "BuildTriggerLogs", log_retention_days, retain_data
             ),
         )
-        trigger_fn.add_to_role_policy(
-            iam.PolicyStatement(
-                actions=["codebuild:StartBuild", "codebuild:BatchGetBuilds"],
-                resources=[build_project.project_arn],
+        wait_fn = _lambda.Function(
+            self,
+            "BuildWait",
+            function_name=f"{prefix}-build-wait-{component_name}",
+            runtime=_lambda.Runtime.PYTHON_3_13,
+            handler="build_trigger_lambda.is_complete",
+            code=trigger_code,
+            timeout=cdk.Duration.minutes(1),
+            memory_size=256,
+            log_group=log_group(self, "BuildWaitLogs", log_retention_days, retain_data),
+        )
+        for fn in (trigger_fn, wait_fn):
+            fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=["codebuild:StartBuild", "codebuild:BatchGetBuilds"],
+                    resources=[build_project.project_arn],
+                )
             )
+        build_provider = cr.Provider(
+            self,
+            "BuildTriggerProvider",
+            on_event_handler=trigger_fn,
+            is_complete_handler=wait_fn,
+            query_interval=cdk.Duration.seconds(30),
+            total_timeout=cdk.Duration.minutes(BUILD_WAIT_TIMEOUT_MINUTES),
+            # Every waiter event to a group of the stack's own: a failed or timed-out
+            # build is then traceable. The input is the build's properties, no secrets.
+            # CDK writes no LoggingConfiguration unless this is False explicitly.
+            disable_waiter_state_machine_logging=False,
+            waiter_state_machine_log_options=cr.LogOptions(
+                destination=log_group(
+                    self, "BuildWaiterLogs", log_retention_days, retain_data
+                ),
+                level=sfn.LogLevel.ALL,
+            ),
         )
 
         env_overrides = [
@@ -434,11 +479,17 @@ class RuntimeStack(cdk.Stack):
                 }
             )
 
-        # Custom resource triggers build only when source hash changes
+        # Custom resource triggers build only when source hash changes.
+        # New logical id on purpose: CloudFormation rejects changing the
+        # service token of an existing custom resource ("Modifying service
+        # token is not allowed"), so the Provider-backed trigger replaces the
+        # old direct-Lambda BuildTriggerCR instead of updating it. The old
+        # resource's Delete reaches BuildTrigger directly and is answered by
+        # build_trigger_lambda.on_event's legacy branch.
         build_trigger = CustomResource(
             self,
-            "BuildTriggerCR",
-            service_token=trigger_fn.function_arn,
+            "BuildTriggerProviderCR",
+            service_token=build_provider.service_token,
             properties={
                 "ProjectName": build_project.project_name,
                 "EnvironmentOverrides": env_overrides,
@@ -452,7 +503,15 @@ class RuntimeStack(cdk.Stack):
         # prompt-injection content filtering is equally valid at the inference
         # boundary. A runtime may bring its own policy instead.
         guardrail = None
+        guardrail_version = None
         if require_guardrails:
+            # The artifact runs the PROMPT_ATTACK filter at MEDIUM input strength.
+            # HIGH blocked the benign prompt "Health check: reply with one word."
+            # in the live test, which made every agent unusable. AWS recommends
+            # tuning filter strength against your own traffic, and MEDIUM still
+            # blocks clear jailbreak and injection attempts. The benign-prompt
+            # check in scripts/check_guardrail_enforcement.py catches any
+            # regression.
             guardrail_cfg = guardrail_policy or baseline_policy(
                 floor=guardrail_floor, runtime=True
             )
@@ -481,6 +540,8 @@ class RuntimeStack(cdk.Stack):
             ):
                 if cfn_key in guardrail_cfg:
                     guardrail.add_property_override(cfn_key, guardrail_cfg[cfn_key])
+            # Production runs a published, pinned version, never DRAFT.
+            guardrail_version = published_version(guardrail, guardrail_cfg)
 
         # ── AgentCore Runtime IAM Role ──
         runtime_role = iam.Role(
@@ -500,6 +561,7 @@ class RuntimeStack(cdk.Stack):
             runtime_prefix=f"{project_name}_{environment}_".replace("-", "_"),
             credential_provider_names=credential_provider_names,
             memory_actor_prefix=memory_actor_prefix,
+            sdk_local_identity=runtime_type == "a2a_agent",
         )
         if migration_secret_names:
             # The adapter resolves each declared migration secret into the
@@ -539,11 +601,9 @@ class RuntimeStack(cdk.Stack):
         # Guardrail injection sits BEFORE the extra_env_vars merge so an explicit
         # override wins. Agents attach the guardrail when GUARDRAIL_ID is present
         # (the IAM deny below is what makes skipping it fail, not convention).
-        if guardrail is not None:
+        if guardrail is not None and guardrail_version is not None:
             env_vars["GUARDRAIL_ID"] = guardrail.attr_guardrail_id
-            env_vars["GUARDRAIL_VERSION"] = published_version(
-                guardrail, guardrail_cfg
-            ).attr_version
+            env_vars["GUARDRAIL_VERSION"] = guardrail_version.attr_version
         # Migration adapter contract (migration/adapter/adapter.py), also
         # before the extra_env_vars merge so an explicit override wins.
         # ADAPTER_CHILD_CMD is baked into the image at build time, not set here.
@@ -632,6 +692,27 @@ class RuntimeStack(cdk.Stack):
             parameter_name=f"/{project_name}/{environment}/runtimes/{component_name}/id",
             string_value=self._runtime.attr_agent_runtime_id,
         )
+        if guardrail is not None and guardrail_version is not None:
+            # The exact guardrail and version injected into the runtime, so the
+            # verifier checks the pin rather than guessing the latest version.
+            guardrail_param = (
+                f"/{project_name}/{environment}/runtimes/{component_name}/guardrail"
+            )
+            ssm.StringParameter(
+                self,
+                "SSMGuardrailId",
+                parameter_name=f"{guardrail_param}/id",
+                string_value=guardrail.attr_guardrail_id,
+            )
+            ssm.StringParameter(
+                self,
+                "SSMGuardrailVersion",
+                parameter_name=f"{guardrail_param}/version",
+                string_value=guardrail_version.attr_version,
+            )
+            cdk.CfnOutput(
+                self, "GuardrailVersion", value=guardrail_version.attr_version
+            )
 
         # ── Outputs ──
         cdk.CfnOutput(
@@ -780,6 +861,7 @@ class RuntimeStack(cdk.Stack):
         runtime_prefix: str = "",
         credential_provider_names: list[str] | None = None,
         memory_actor_prefix: str = "",
+        sdk_local_identity: bool = False,
     ) -> None:
         """Attach the standard AgentCore Runtime permissions to a role.
 
@@ -788,9 +870,10 @@ class RuntimeStack(cdk.Stack):
         scoped is scoped, because this role is what a compromised agent inherits.
         """
         stack = cdk.Stack.of(role)
+        partition = stack_partition(stack)
 
         def arn(resource: str) -> str:
-            return f"arn:{stack.partition}:bedrock-agentcore:{stack.region}:{stack.account}:{resource}"
+            return f"arn:{partition}:bedrock-agentcore:{stack.region}:{stack.account}:{resource}"
 
         workload_identity = [
             arn("workload-identity-directory/default"),
@@ -798,6 +881,13 @@ class RuntimeStack(cdk.Stack):
                 f"workload-identity-directory/default/workload-identity/{runtime_name}-*"
             ),
         ]
+        # Identities bedrock_agentcore's local path creates ("workload-<hex>"); see
+        # the AgentCoreSdkLocalIdentity statement.
+        sdk_identities = (
+            [arn("workload-identity-directory/default/workload-identity/workload-*")]
+            if sdk_local_identity
+            else []
+        )
         statements = [
             # ECR image pull, limited to this component's own repository. It used
             # to be resources=["*"], which let any runtime role pull every image
@@ -829,7 +919,7 @@ class RuntimeStack(cdk.Stack):
                     "logs:PutResourcePolicy",
                 ],
                 resources=[
-                    "arn:aws:logs:*:*:log-group:/aws/bedrock-agentcore/runtimes/*"
+                    f"arn:{partition}:logs:*:*:log-group:/aws/bedrock-agentcore/runtimes/*"
                 ],
             ),
             # X-Ray tracing. These two actions accept no resource ARN, so "*" is
@@ -866,8 +956,8 @@ class RuntimeStack(cdk.Stack):
                     allowed_model_resources(allowed_models)
                     if allowed_models
                     else [
-                        "arn:aws:bedrock:*::foundation-model/*",
-                        "arn:aws:bedrock:*:*:inference-profile/*",
+                        f"arn:{partition}:bedrock:*::foundation-model/*",
+                        f"arn:{partition}:bedrock:*:*:inference-profile/*",
                     ]
                 ),
             ),
@@ -880,7 +970,7 @@ class RuntimeStack(cdk.Stack):
             iam.PolicyStatement(
                 sid="SSMAccess",
                 actions=["ssm:GetParameter", "ssm:GetParameters"],
-                resources=[f"arn:aws:ssm:*:*:parameter/{project_name}/*"],
+                resources=[f"arn:{partition}:ssm:*:*:parameter/{project_name}/*"],
             ),
             # A2A delegation: this project-environment's own runtimes only, which
             # RuntimeStack names {project}_{environment}_<component>. On "*" any
@@ -950,7 +1040,7 @@ class RuntimeStack(cdk.Stack):
                 resources=[arn(f"memory/{runtime_prefix}memory-*")],
                 conditions={
                     "StringLikeIfExists": dict.fromkeys(
-                        NAMESPACE_KEYS, f"/strategies/*/actors/{memory_actor_prefix}*"
+                        NAMESPACE_KEYS, f"{ACTOR_NAMESPACE}{memory_actor_prefix}*"
                     )
                 }
                 if memory_actor_prefix
@@ -959,7 +1049,7 @@ class RuntimeStack(cdk.Stack):
                         key: list(_USE_CASE_ACTOR_STUBS) for key in NAMESPACE_KEYS
                     },
                     "StringLikeIfExists": dict.fromkeys(
-                        NAMESPACE_KEYS, "/strategies/*/actors/?*"
+                        NAMESPACE_KEYS, f"{ACTOR_NAMESPACE}?*"
                     ),
                 },
             ),
@@ -987,14 +1077,19 @@ class RuntimeStack(cdk.Stack):
             ),
             # AgentCore Identity: this runtime's own workload identity only. The
             # Runtime names it after the runtime (<name>-<suffix>), so another
-            # runtime's role cannot mint a workload token for this one.
+            # runtime's role cannot mint a workload token for this one; the
+            # hyphen keeps a sibling whose name merely starts with this one (a
+            # _g2 generation) out. GetWorkloadAccessTokenForUserId is absent: it
+            # takes the user id as an unverified string, so holding it would let
+            # the agent mint a token for ANY user. The runtime receives the
+            # caller's workload token from the service, and ForJWT is the
+            # verified path. A2A runtimes get the SDK's local path below.
             iam.PolicyStatement(
-                sid="AgentCoreOwnWorkloadIdentity",
+                sid="AgentCoreWorkloadIdentity",
                 actions=[
                     "bedrock-agentcore:CreateWorkloadIdentity",
                     "bedrock-agentcore:GetWorkloadAccessToken",
                     "bedrock-agentcore:GetWorkloadAccessTokenForJWT",
-                    "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
                 ],
                 resources=workload_identity,
             ),
@@ -1013,6 +1108,7 @@ class RuntimeStack(cdk.Stack):
                     resources=[
                         arn("token-vault/default"),
                         *workload_identity,
+                        *sdk_identities,
                         *(
                             arn(f"token-vault/default/oauth2credentialprovider/{name}")
                             for name in credential_provider_names
@@ -1060,5 +1156,30 @@ class RuntimeStack(cdk.Stack):
                     conditions={"Null": {"bedrock:GuardrailIdentifier": "true"}},
                 ),
             ]
+        if sdk_local_identity:
+            # A2A runtimes are invoked with SigV4 by the orchestrator, so the
+            # service passes them no WorkloadAccessToken. bedrock_agentcore's
+            # requires_access_token (the gateway M2M token in tools/gateway.py)
+            # then takes its local path: it creates an SDK workload identity
+            # named "workload-<hex>" and calls GetWorkloadAccessTokenForUserId
+            # with a random user id. Grant exactly that, and only on identities
+            # with the SDK's "workload-" prefix: runtime identities are named
+            # after their runtime, so this cannot mint a token for the
+            # orchestrator's or any HTTP runtime's identity. HTTP/MCP/AG-UI
+            # runtimes never get this statement. The provider token itself stays
+            # held to the declared providers (AgentCoreTokenVaultOwnProviders).
+            statements.append(
+                iam.PolicyStatement(
+                    sid="AgentCoreSdkLocalIdentity",
+                    actions=[
+                        "bedrock-agentcore:CreateWorkloadIdentity",
+                        "bedrock-agentcore:GetWorkloadAccessTokenForUserId",
+                    ],
+                    resources=[
+                        arn("workload-identity-directory/default"),
+                        *sdk_identities,
+                    ],
+                )
+            )
         for stmt in statements:
             role.add_to_policy(stmt)

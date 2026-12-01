@@ -1,6 +1,6 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Gateway Stack — AgentCore Gateway with Lambda tool targets."""
+"""Gateway Stack — AgentCore Gateway with Lambda and OpenAPI tool targets."""
 
 import json
 import os
@@ -29,11 +29,92 @@ from aws_cdk import (
 from aws_cdk import (
     aws_ssm as ssm,
 )
+from aws_cdk import region_info
 from constructs import Construct
 
 from infra_utils.guardrail_policy import baseline_policy, published_version
 from infra_utils.jwt_authorizer import custom_jwt_authorizer
+from infra_utils.platform_config import CEDAR_POLICY_CONTROLS
 from infra_utils.policy_loader import load_control_text
+
+# The default target set when platform.yaml declares no gateway.tools.
+DEFAULT_TOOL_CONFIGS: dict[str, dict] = {
+    "sample-tool": {
+        "source_dir": "tools/sample_tool",
+        "env_vars": {},
+        "tool_schema": [
+            {
+                "Name": "text_analysis_tool",
+                "Description": "Analyzes text to count words and find most frequent characters.",
+                "InputSchema": {
+                    "Type": "object",
+                    "Properties": {
+                        "text": {
+                            "Type": "string",
+                            "Description": "Input text to analyze",
+                        },
+                        "N": {
+                            "Type": "integer",
+                            "Description": "Number of most frequent characters to return (default: 5)",
+                        },
+                    },
+                    "Required": ["text"],
+                },
+            },
+        ],
+    },
+}
+
+
+def stack_partition(stack: cdk.Stack) -> str:
+    """The stack's AWS partition (aws, aws-cn, ...).
+
+    A literal when the stack's region is concrete and known, so templates for
+    a fixed region stay readable; otherwise the AWS::Partition token.
+    """
+    region = stack.region
+    if not cdk.Token.is_unresolved(region):
+        partition = region_info.RegionInfo.get(region).partition
+        if partition:
+            return partition
+    return cdk.Aws.PARTITION
+
+
+def _openapi_credential(provider: dict) -> dict:
+    """CloudFormation credential provider configuration for an OpenAPI target."""
+    if provider["type"] == "oauth":
+        return {
+            "CredentialProviderType": "OAUTH",
+            "CredentialProvider": {
+                "OauthCredentialProvider": {
+                    "ProviderArn": provider["arn"],
+                    "Scopes": list(provider.get("scopes") or []),
+                }
+            },
+        }
+    return {
+        "CredentialProviderType": "API_KEY",
+        "CredentialProvider": {
+            "ApiKeyCredentialProvider": {"ProviderArn": provider["arn"]}
+        },
+    }
+
+
+def _provider_secret_arn(provider_arn: str) -> str:
+    """Secrets Manager ARN pattern of the secret backing a credential provider.
+
+    AgentCore Identity stores a provider's API key or OAuth client secret in a
+    service-managed secret named bedrock-agentcore-identity!<vault>/<kind>/<name>
+    (plus Secrets Manager's random six-character suffix) in the provider's own
+    account and region.
+    """
+    _, partition, _, region, account, resource = provider_arn.split(":", 5)
+    _, vault, kind, name = resource.split("/")
+    folder = "apikey" if kind == "apikeycredentialprovider" else "oauth2"
+    return (
+        f"arn:{partition}:secretsmanager:{region}:{account}:secret:"
+        f"bedrock-agentcore-identity!{vault}/{folder}/{name}-??????"
+    )
 
 
 class GatewayStack(cdk.Stack):
@@ -72,6 +153,7 @@ class GatewayStack(cdk.Stack):
 
         prefix = f"{project_name}-{environment}"
         gw_name = f"{project_name}-{environment}-gateway"
+        partition = stack_partition(self)
 
         # Gateway IAM role. Trust only this deployment's Gateway (confused deputy):
         # without the condition, anyone who may PassRole it to CreateGateway or
@@ -86,7 +168,7 @@ class GatewayStack(cdk.Stack):
                 conditions={
                     "StringEquals": {"aws:SourceAccount": self.account},
                     "ArnLike": {
-                        "aws:SourceArn": f"arn:aws:bedrock-agentcore:{self.region}:"
+                        "aws:SourceArn": f"arn:{self.partition}:bedrock-agentcore:{self.region}:"
                         f"{self.account}:gateway/{gw_name}-*"
                     },
                 },
@@ -97,7 +179,7 @@ class GatewayStack(cdk.Stack):
             iam.PolicyStatement(
                 actions=["lambda:InvokeFunction"],
                 resources=[
-                    f"arn:aws:lambda:{self.region}:{self.account}:function:{prefix}-tool-*"
+                    f"arn:{partition}:lambda:{self.region}:{self.account}:function:{prefix}-tool-*"
                 ],
             )
         )
@@ -111,9 +193,7 @@ class GatewayStack(cdk.Stack):
             # Gateway. Measured: without the directory itself on
             # GetResourceOauth2Token the exchange fails as "insufficient permissions".
             def arn(resource: str) -> str:
-                return (
-                    f"arn:aws:bedrock-agentcore:{self.region}:{self.account}:{resource}"
-                )
+                return f"arn:{self.partition}:bedrock-agentcore:{self.region}:{self.account}:{resource}"
 
             directory = [
                 arn("workload-identity-directory/default"),
@@ -146,7 +226,7 @@ class GatewayStack(cdk.Stack):
                     actions=["secretsmanager:GetSecretValue"],
                     resources=[
                         (
-                            f"arn:aws:secretsmanager:{self.region}:{self.account}:secret:"
+                            f"arn:{self.partition}:secretsmanager:{self.region}:{self.account}:secret:"
                             "bedrock-agentcore-identity!default/oauth2/*"
                         )
                     ],
@@ -161,7 +241,7 @@ class GatewayStack(cdk.Stack):
                     sid="InvokeGateway",
                     actions=["bedrock-agentcore:InvokeGateway"],
                     resources=[
-                        f"arn:aws:bedrock-agentcore:{self.region}:{self.account}:gateway/*"
+                        f"arn:{partition}:bedrock-agentcore:{self.region}:{self.account}:gateway/*"
                     ],
                 )
             )
@@ -170,7 +250,7 @@ class GatewayStack(cdk.Stack):
                     sid="InvokeWebSearch",
                     actions=["bedrock-agentcore:InvokeWebSearch"],
                     resources=[
-                        f"arn:aws:bedrock-agentcore:{self.region}:aws:tool/web-search.v1"
+                        f"arn:{partition}:bedrock-agentcore:{self.region}:aws:tool/web-search.v1"
                     ],
                 )
             )
@@ -205,6 +285,8 @@ class GatewayStack(cdk.Stack):
             ):
                 if cfn_key in guardrail_cfg:
                     guardrail.add_property_override(cfn_key, guardrail_cfg[cfn_key])
+            # The interceptor runs a published, pinned version, never DRAFT.
+            guardrail_version = published_version(guardrail, guardrail_cfg)
 
         if enable_egress_filter or extensions:
             interceptor_role = iam.Role(
@@ -227,9 +309,9 @@ class GatewayStack(cdk.Stack):
                 )
                 interceptor_env = {
                     "GUARDRAIL_ID": guardrail.attr_guardrail_id,
-                    "GUARDRAIL_VERSION": published_version(
-                        guardrail, guardrail_cfg
-                    ).attr_version,
+                    "GUARDRAIL_VERSION": guardrail_version.attr_version,
+                    # Lets the handler refuse a DRAFT opt-in in production.
+                    "ENVIRONMENT": environment,
                 }
                 if egress_skip_tools:
                     interceptor_env["EGRESS_SKIP_TOOLS"] = json.dumps(egress_skip_tools)
@@ -270,14 +352,6 @@ class GatewayStack(cdk.Stack):
                 role=interceptor_role,
                 environment=interceptor_env,
             )
-            # The Gateway invokes the interceptor as its own role; the resource
-            # permission added below does not stand in for this grant.
-            gw_role.add_to_policy(
-                iam.PolicyStatement(
-                    actions=["lambda:InvokeFunction"],
-                    resources=[self._interceptor_fn.function_arn],
-                )
-            )
             if extensions:
                 # Use cases grant this role access to their own tables and
                 # parameters by ARN; app.py holds those grants to the same rule
@@ -288,6 +362,19 @@ class GatewayStack(cdk.Stack):
                     parameter_name=f"/{project_name}/{environment}/gateway/interceptor-role-arn",
                     string_value=interceptor_role.role_arn,
                 )
+
+            # The gateway role may otherwise invoke only <prefix>-tool-* functions,
+            # so without this the gateway is denied (AccessDenied) on every call.
+            # Exactly the interceptor ARN; no wildcard. The resource-side permission
+            # (add_permission below) references the gateway, never the other way
+            # round, so this adds no dependency cycle.
+            gw_role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="InvokeEgressInterceptor",
+                    actions=["lambda:InvokeFunction"],
+                    resources=[self._interceptor_fn.function_arn],
+                )
+            )
 
             interceptor_configurations = [
                 agentcore.CfnGateway.GatewayInterceptorConfigurationProperty(
@@ -315,8 +402,8 @@ class GatewayStack(cdk.Stack):
         # default-deny (no permit means deny), so only explicit read permits are shipped —
         # a blanket forbid would override every permit. Runs in LOG_ONLY by default
         # (evaluate + log, no block); set cedar_mode=ENFORCE once decision logs are validated.
-        policy_engine_configuration = None
         policy_engine = None
+        policy_engine_configuration = None
         if enable_cedar:
             policy_engine = agentcore.CfnPolicyEngine(
                 self,
@@ -330,19 +417,21 @@ class GatewayStack(cdk.Stack):
             # Gateway half cannot name this Gateway's ARN without a cycle.
             gw_role.add_to_policy(
                 iam.PolicyStatement(
+                    sid="GetPolicyEngine",
                     actions=["bedrock-agentcore:GetPolicyEngine"],
                     resources=[policy_engine.attr_policy_engine_arn],
                 )
             )
             gw_role.add_to_policy(
                 iam.PolicyStatement(
+                    sid="AuthorizeWithPolicyEngine",
                     actions=[
                         "bedrock-agentcore:AuthorizeAction",
                         "bedrock-agentcore:PartiallyAuthorizeActions",
                     ],
                     resources=[
                         policy_engine.attr_policy_engine_arn,
-                        f"arn:aws:bedrock-agentcore:{self.region}:{self.account}:gateway/*",
+                        f"arn:{partition}:bedrock-agentcore:{self.region}:{self.account}:gateway/*",
                     ],
                 )
             )
@@ -455,6 +544,16 @@ class GatewayStack(cdk.Stack):
                     resources=[kms_key_arn],
                 )
             )
+            # AWS documents kms:CreateGrant as required for a gateway CMK; the
+            # condition limits it to grants AWS services create for the gateway.
+            gw_role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="GatewayKmsCreateGrant",
+                    actions=["kms:CreateGrant"],
+                    resources=[kms_key_arn],
+                    conditions={"Bool": {"kms:GrantIsForAWSResource": "true"}},
+                )
+            )
         self._gateway = agentcore.CfnGateway(self, "Gateway", **gateway_props)
         # role_arn only orders the Gateway after the Role, not after its
         # DefaultPolicy (KMS / Lambda / web-search grants). A construct-level
@@ -485,7 +584,34 @@ class GatewayStack(cdk.Stack):
         )
 
         # Deploy Lambda tools and register as gateway targets
+        gateway_targets: list[agentcore.CfnGatewayTarget] = []
+        provider_arns: list[str] = []
         for tool_name, config in (tool_configs or {}).items():
+            if config.get("type", "lambda") == "openapi":
+                provider = config["credential_provider"]
+                provider_arns.append(provider["arn"])
+                openapi_target = agentcore.CfnGatewayTarget(
+                    self,
+                    f"Target-{tool_name}",
+                    name=tool_name,
+                    gateway_identifier=self._gateway.attr_gateway_identifier,
+                    credential_provider_configurations=[
+                        {"credentialProviderType": "GATEWAY_IAM_ROLE"},
+                    ],
+                    target_configuration={"mcp": {}},
+                )
+                # Same override approach as the Lambda targets: set the CFN
+                # shape directly so the L1 mapping cannot drop keys.
+                openapi_target.add_property_override(
+                    "TargetConfiguration.Mcp.OpenApiSchema",
+                    {"InlinePayload": config["openapi_schema"]},
+                )
+                openapi_target.add_property_override(
+                    "CredentialProviderConfigurations",
+                    [_openapi_credential(provider)],
+                )
+                gateway_targets.append(openapi_target)
+                continue
             fn = _lambda.Function(
                 self,
                 f"Tool-{tool_name}",
@@ -527,6 +653,45 @@ class GatewayStack(cdk.Stack):
                     },
                 },
             )
+            gateway_targets.append(target)
+
+        # OpenAPI targets fetch their outbound credential through AgentCore
+        # Identity: a workload token for the gateway, then the API key or
+        # OAuth token from exactly the declared providers (and their vaults).
+        if provider_arns:
+            arns = sorted(set(provider_arns))
+            vaults = sorted({arn.rsplit("/", 2)[0] for arn in arns})
+            directory = (
+                f"arn:{partition}:bedrock-agentcore:{self.region}:{self.account}:"
+                "workload-identity-directory/default"
+            )
+            gw_role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="GetWorkloadAccessToken",
+                    actions=["bedrock-agentcore:GetWorkloadAccessToken"],
+                    resources=[directory, f"{directory}/workload-identity/*"],
+                )
+            )
+            gw_role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="GetTargetCredentials",
+                    actions=[
+                        "bedrock-agentcore:GetResourceApiKey",
+                        "bedrock-agentcore:GetResourceOauth2Token",
+                    ],
+                    resources=arns + vaults,
+                )
+            )
+            # Registering the provider ARN does not grant access to the secret
+            # holding its credential; the gateway reads it during outbound
+            # auth, so allow exactly the secrets behind the declared providers.
+            gw_role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="GetTargetCredentialSecrets",
+                    actions=["secretsmanager:GetSecretValue"],
+                    resources=[_provider_secret_arn(arn) for arn in arns],
+                )
+            )
 
         # Web Search built-in connector target: Amazon-operated search index
         # exposed as a standard MCP tool. No Lambda, no API key, and queries
@@ -554,27 +719,22 @@ class GatewayStack(cdk.Stack):
                     "Configurations": [{"Name": "WebSearch", "ParameterValues": {}}],
                 },
             )
+            gateway_targets.append(web_search)
 
-        # One CfnPolicy per Cedar artifact in the control-library, created after
-        # the Gateway and its targets: CreatePolicy needs the statement pinned to
-        # the Gateway's ARN, and validates actions against the attached targets.
+        # ── Cedar policies: created after the gateway and every target ──
+        # A policy referencing a tool action is rejected ("unrecognized action") if the
+        # target defining it does not exist yet, so depend on all of them explicitly.
         if policy_engine is not None:
-            cedar_controls = {
-                "PermitReadTools": "cedar.gateway-default.permit-read",
-            }
-            targets = [
-                c
-                for c in self.node.children
-                if isinstance(c, agentcore.CfnGatewayTarget)
-            ]
-            for construct_id, control_id in cedar_controls.items():
+            # One CfnPolicy per entry of CEDAR_POLICY_CONTROLS; the synth-time
+            # ENFORCE coverage check reads the same registry.
+            for construct_id, control_id in CEDAR_POLICY_CONTROLS.items():
                 statement = load_control_text(
                     control_id, {"gateway_arn": self._gateway.attr_gateway_arn}
                 )
                 policy = agentcore.CfnPolicy(
                     self,
                     construct_id,
-                    # Unique per account and Region, not per engine.
+                    # Unique per deployment: a fixed name collides (409) across stacks.
                     name=f"{project_name}_{environment}_{construct_id}".replace(
                         "-", "_"
                     ),
@@ -585,8 +745,9 @@ class GatewayStack(cdk.Stack):
                         ),
                     ),
                 )
-                for target in targets:
-                    policy.add_resource_dependency(target)
+                policy.node.add_dependency(self._gateway)
+                for gateway_target in gateway_targets:
+                    policy.node.add_dependency(gateway_target)
 
         # SSM
         ssm.StringParameter(

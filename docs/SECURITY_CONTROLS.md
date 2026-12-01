@@ -42,11 +42,11 @@ against the exact lowercase string `"true"`; `-c enable_cedar=True` does nothing
 | 1 | **SCP: CMK-for-Memory** | `enable_scp_memory_enforce_cmk` + vars | `control-library/terraform/org-guardrails/` ← `control-library/scp/` | off (opt-in, see preflight) |
 | 1b | **SCP: Gateway configuration hardening** (CMK, no-auth, policy-engine=ENFORCE, approved IdP, protocol, private-endpoint targets, credential-provider, target-type) | `enable_gateway_scps` + vars | `control-library/terraform/org-guardrails/gateway.tf` ← `control-library/scp/gateway/` | off (opt-in, see preflight) |
 | 2 | **VPC endpoint policy** — action-scoped; org restriction covers **SigV4 callers only** (OAuth/JSON Web Token (JWT) callers have no IAM principal and pass via `Principal: "*"` per AWS docs). Requires `org_id`: without it the endpoint is created with **no policy at all** | `enable_networking`, `org_id` | `stacks/networking_stack.py` ← `control-library/vpce/` | org-scoped (SigV4) when `org_id` set |
-| 2b | **Least-privilege runtime IAM** — AWS Systems Manager (SSM) reads are path-scoped in `infra_utils/agentcore_role.py`; `control-library/iam/runtime-execution-least-privilege.json` is a **reference policy, not deployed** by any stack (the live role still grants ECR/X-Ray/`PutMetricData` on `Resource: "*"`) | — | `infra_utils/agentcore_role.py` | partial |
+| 2b | **Least-privilege runtime IAM** — AWS Systems Manager (SSM) reads are path-scoped in `infra_utils/agentcore_role.py`; `control-library/iam/runtime-execution-least-privilege.json` is a **reference policy, not deployed** by any stack (the live role still grants ECR/X-Ray/`PutMetricData` on `Resource: "*"`). The runtime role in `stacks/runtime_stack.py` holds `GetWorkloadAccessTokenForUserId` only on an A2A runtime, and only on SDK-created `workload-*` identities; its remaining workload-token/vault actions are scoped to its own workload identity and the default token vault | — | `infra_utils/agentcore_role.py`, `stacks/runtime_stack.py` | partial |
 | 3 | **AgentCore Cedar policies** | `enable_cedar`, `cedar_mode` | `gateway_stack.py` ← `control-library/cedar/` | LOG_ONLY |
 | 4 | **Resource-based policy: Memory in-account-only** | `enable_resource_policies`, `org_id` | `memory_stack.py` ← `control-library/resource-policies/` | enforce |
 | 5+6 | **Amazon Bedrock Guardrails + egress Lambda interceptor** | `enable_egress_filter` | `gateway_stack.py`, `tools/egress_interceptor/` ← `control-library/guardrails/` | off; masks or blocks per entity (see below) |
-| 6b | **Guardrailed-only Amazon Bedrock inference** — IAM `Null`-deny on the runtime roles for inference calls that have no `bedrock:GuardrailIdentifier`, plus a baseline guardrail per runtime (same `control-library` artifact as item 5+6) injected into the agents via `GUARDRAIL_ID`/`GUARDRAIL_VERSION`, with `bedrock:ApplyGuardrail` allowed only on that guardrail. Incompatible with the claude-sdk patterns (they cannot attach a guardrail; the config validator refuses the combination). Verify live with `scripts/check_guardrail_enforcement.py` | `require_guardrails` | `stacks/runtime_stack.py` ← `control-library/guardrails/` | off |
+| 6b | **Guardrailed-only Amazon Bedrock inference** — IAM `Null`-deny on the runtime roles for inference calls that have no `bedrock:GuardrailIdentifier`, plus a baseline guardrail per runtime (same `control-library` artifact as item 5+6) with a published `CfnGuardrailVersion`, injected into the agents via `GUARDRAIL_ID`/`GUARDRAIL_VERSION` (agents refuse to start without a published version; `DRAFT` needs `GUARDRAIL_ALLOW_DRAFT=true`, workshop only), with `bedrock:ApplyGuardrail` allowed only on that guardrail. Incompatible with the claude-sdk patterns (they cannot attach a guardrail; the config validator refuses the combination). Verify live with `scripts/check_guardrail_enforcement.py`. It also fails if a plain benign prompt is blocked | `require_guardrails` | `stacks/runtime_stack.py` ← `control-library/guardrails/` | off |
 | 7 | **Observability: Amazon SNS + EventBridge alerting** | `enable_traceability` | `observability_stack.py` | off |
 | 8 | **AgentCore Identity: deny unverified-userId workload tokens**, plus a scoped credential-provider IAM reference policy | `enable_scp_identity_deny_token_for_userid` (Terraform var) | `control-library/terraform/org-guardrails/identity.tf` ← `control-library/scp/identity/`, `control-library/iam/` | enforce (denies everyone) |
 
@@ -122,6 +122,10 @@ accelerator never uses.
 - **Masking, or blocking per entity:** the handler raises an error only when an assessment comes
   back `action == "BLOCKED"`, and then the whole call or response is refused. Otherwise it
   substitutes anonymized text and the request proceeds.
+- **Event detection:** AgentCore response events carry both `gatewayRequest` and
+  `gatewayResponse`, and REQUEST events arrive with `"gatewayResponse": null`. Only a
+  non-empty `gatewayResponse` marks a RESPONSE interception, scanned with `source=OUTPUT`.
+  Every other event is a REQUEST interception, scanned with `source=INPUT`.
 - **What is scanned:** a payload's string leaves go in one `ApplyGuardrail` call per 50,000
   characters. A request's per-value blocks go in at most 50 text units a call. These parts are
   not scanned:
@@ -156,6 +160,12 @@ accelerator never uses.
   error), the call is refused with the same tool error a block gives. An unscanned call never
   goes through. Validate against live Gateway traces before relying on it in
   production.
+- **Logging:** each call logs one line with the interception point, method, tool, request
+  id, verdict and reason. No log line contains a request or response body, tool arguments or
+  headers.
+- **Invoke permission:** the gateway role holds `lambda:InvokeFunction` on the
+  `<prefix>-tool-*` functions and on exactly the interceptor function (sid
+  `InvokeEgressInterceptor`). Without it every gateway call fails with AccessDenied.
 - **Alerting:** with `security.traceability`, a code, configuration or permission change to
   the `<prefix>-egress-interceptor` function alerts the security topic (item 7), because every
   use case's checks run in it.
@@ -172,10 +182,25 @@ What that means in practice, before you describe this as a default-deny gateway:
 1. `enable_cedar` defaults off, so no policy engine is attached and no Cedar evaluation happens.
 2. `cedar_mode` defaults to `LOG_ONLY`, so decisions are logged, not enforced. Nothing is
    actually denied until `cedar_mode=ENFORCE`.
-3. The one shipped policy is unconstrained on principal and restricted to its own Gateway
-   (`permit(principal, action in [AgentCore::Action::"<<read_action>>"], resource ==
-   AgentCore::Gateway::"<<gateway_arn>>");`; CreatePolicy rejects an open `resource`), so any
-   authenticated caller may invoke the sample tool. Narrow it before enforcing.
+3. The one shipped policy is scoped to this deployment's gateway but unconstrained on
+   principal
+   (`permit(principal, action in [AgentCore::Action::"<<read_action>>"], resource == AgentCore::Gateway::"<<gateway_arn>>");`),
+   so any authenticated caller may invoke the sample tool on this gateway. Narrow the
+   principal before enforcing. AgentCore rejects a tool-specific permit with an
+   unconstrained `resource`, so `gateway_arn` is a required parameter, injected by
+   `gateway_stack.py` from the gateway's ARN.
+
+How `gateway_stack.py` deploys it:
+
+- **Role actions.** The gateway execution role gets `bedrock-agentcore:GetPolicyEngine` on
+  the engine, plus `AuthorizeAction` and `PartiallyAuthorizeActions` on the engine and
+  `arn:aws:bedrock-agentcore:<region>:<account>:gateway/*`. Without them `CreateGateway` is
+  denied.
+- **Ordering.** Each `CfnPolicy` explicitly depends on the gateway and on every gateway
+  target. A policy created before its target exists fails with "unrecognized action".
+- **Naming.** Policy names are `<project>_<environment>_<PolicyId>` with `-` replaced by `_`
+  (for example `myproj_dev_PermitReadTools`). Two deployments in one account therefore do
+  not collide with a 409 `ConflictException`.
 
 ## Adding a control
 
@@ -194,6 +219,23 @@ user and read that user's stored credentials out of the token vault. The call ne
 no proof of identity. Agents behind Runtime or Gateway inbound auth never need it:
 the caller's verified token arrives with the request, and `GetWorkloadAccessTokenForJWT` is
 the path that checks it.
+
+The deployed runtime roles (`stacks/runtime_stack.py`, statement `AgentCoreWorkloadIdentity`)
+do not hold `GetWorkloadAccessTokenForUserId` at all. `GetWorkloadAccessToken`,
+`GetWorkloadAccessTokenForJWT`, `GetResourceOauth2Token` and `CreateWorkloadIdentity` are
+scoped to the runtime's own workload identity (`workload-identity-directory/default/workload-identity/<runtime-name>-*`)
+and the default token vault, never `"*"`. `tests/test_runtime_role_scoping.py` synthesizes a
+runtime stack and asserts on the generated role policy that both hold.
+
+One exception, A2A runtimes only (statement `AgentCoreSdkLocalIdentity`). The orchestrator
+invokes them with SigV4, so the service passes them no workload access token, and the
+`bedrock_agentcore` SDK fetches the gateway M2M token through its local path: it creates a
+workload identity named `workload-<hex>` and calls `GetWorkloadAccessTokenForUserId` with a
+random user id. A2A roles may call `CreateWorkloadIdentity`, `GetWorkloadAccessTokenForUserId`
+and `GetResourceOauth2Token` only on `workload-identity/workload-*`. Runtime identities are named
+after their runtime, so this cannot mint a token for the orchestrator's identity or any HTTP
+runtime's. The org SCP above still denies `GetWorkloadAccessTokenForUserId` where it is
+attached; exempt the A2A runtime roles there if you run multi-agent under it.
 
 The exemption parameter defaults to a role ARN that cannot exist, so the control denies
 everyone until an operator supplies a real pattern. Narrow it only for a genuine break-glass
@@ -274,14 +316,45 @@ For invoke-time restrictions, per-gateway resource-based policies attached with 
 `AWS::BedrockAgentCore::ResourcePolicy` (as used for Memory in item 4) are the mechanism this
 repo uses today.
 
+## Production hardening (`deployment.mode: production`)
+
+These controls follow from the deployment mode, not from a preset key:
+
+| Control | Where |
+|---|---|
+| CloudTrail trail encrypts log files with the security CMK (SSE-KMS, `KmsKeyId`) | `stacks/security_stack.py` |
+| CloudTrail CMK key policy allows `cloudtrail.amazonaws.com` `kms:GenerateDataKey*` / `kms:DescribeKey`, conditioned on `aws:SourceArn` (this trail) and `kms:EncryptionContext:aws:cloudtrail:arn` | `stacks/security_stack.py` |
+| CloudTrail bucket S3 Block Public Access (all four settings; every mode) | `stacks/security_stack.py` |
+| Gateway role `kms:CreateGrant` on the gateway CMK with `kms:GrantIsForAWSResource=true` (whenever a gateway CMK is set) | `stacks/gateway_stack.py` |
+| One NAT gateway per AZ (workshop keeps one) | `stacks/networking_stack.py` |
+| VPC flow logs (ALL traffic) to CloudWatch Logs with `log_retention_days` retention | `stacks/networking_stack.py` |
+| Observability CMK encrypting the alarm/alert SNS topics and the runtime/gateway/memory log groups | `stacks/observability_stack.py` |
+
+Cost: each extra NAT gateway is about $32/month (us-east-1, $0.045/hour) plus $0.045/GB
+processed. With the default two AZs, production runs one more NAT than the workshop. Flow
+logs bill as CloudWatch Logs ingestion and storage. The CMKs cost $1/month each plus API
+requests.
+
 ## Safe rollout
 
 - Cedar ships `LOG_ONLY`; validate decision logs before `cedar_mode=ENFORCE`, and narrow the
   shipped permit's principal first. Its resource is already restricted to the Gateway.
 - SCPs are additive-deny. Attach them to a sandbox organizational unit (OU) first.
-- Every guardrail the stacks create is published as a numbered version
-  (`infra_utils/guardrail_policy.py`), and the interceptor and runtimes name that version, never
-  `DRAFT`.
-- Subscribe an endpoint to the item-7 SNS topic to actually receive alerts. The topic is not
-  KMS-encrypted — add a CMK if alert contents are sensitive in your environment.
+- Guardrails are published and pinned. Each runtime and gateway guardrail gets a
+  `CfnGuardrailVersion` (`infra_utils/guardrail_policy.py`), and its version number (not
+  `DRAFT`) is what the runtimes and the egress interceptor receive. Each description carries a
+  sha256 of the guardrail definition, so a definition change publishes a new version. Agents
+  fail at start-up when `GUARDRAIL_ID` is set without a published version. A workshop can
+  still use `DRAFT` explicitly with `GUARDRAIL_VERSION=DRAFT` and `GUARDRAIL_ALLOW_DRAFT=true`.
+  That opt-in is ignored when `ENVIRONMENT` is `prod`. The egress interceptor applies the same
+  rule and fails closed at cold start, using one pinned version for every `ApplyGuardrail`
+  call.
+- The runtime stack records the pinned guardrail in SSM
+  (`/<project>/<env>/runtimes/<component>/guardrail/{id,version}`).
+  `scripts/check_guardrail_enforcement.py` verifies that exact version, not the latest one.
+- The `PROMPT_ATTACK` filter runs at `MEDIUM` input strength. `HIGH` blocked the benign
+  prompt "Health check: reply with one word." live. `scripts/check_guardrail_enforcement.py`
+  fails if a plain greeting is blocked.
+- Subscribe an endpoint to the item-7 SNS topic to actually receive alerts. In production mode
+  the topic is encrypted with the observability CMK; in workshop mode it is not KMS-encrypted.
 - Item 7 needs CloudTrail management events, so enable it together with `enable_security`.

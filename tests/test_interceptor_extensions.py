@@ -89,6 +89,8 @@ def _import(root: Path, monkeypatch, specs: list[dict]):
     """Import the handler in `root`, with `extensions/` beside it."""
     monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")
     monkeypatch.setenv("INTERCEPTOR_EXTENSIONS", json.dumps(specs))
+    # Another test module may set a guardrail process-wide; these tests opt in per test.
+    monkeypatch.delenv("GUARDRAIL_ID", raising=False)
     monkeypatch.syspath_prepend(str(root))
     for name in [
         m for m in sys.modules if m == "extensions" or m.startswith("extensions.")
@@ -743,7 +745,9 @@ def test_egress_filter_alone_is_unchanged(tmp_path):
         for r in template["Resources"].values()
         if r["Type"] == "AWS::Lambda::Function"
     )
+    # ENVIRONMENT decides whether a DRAFT guardrail is ever allowed (never in prod).
     assert set(fn["Properties"]["Environment"]["Variables"]) == {
+        "ENVIRONMENT",
         "GUARDRAIL_ID",
         "GUARDRAIL_VERSION",
     }

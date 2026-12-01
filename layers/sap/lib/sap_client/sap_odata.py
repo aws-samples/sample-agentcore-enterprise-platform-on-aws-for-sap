@@ -19,7 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import sap_http
 
@@ -203,7 +203,7 @@ def open_posting_date(
     periods = [_period(row["LFGJA"], row["LFMON"])]
     if row["XRUEM"] == "X":
         periods.append(_period(row["VMGJA"], row["VMMON"]))
-    today = today or datetime.now(timezone.utc).date()
+    today = today or datetime.now(UTC).date()
     best = None
     for year, month in periods:
         fi_open = any(
