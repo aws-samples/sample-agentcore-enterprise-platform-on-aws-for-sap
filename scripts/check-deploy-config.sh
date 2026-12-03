@@ -262,12 +262,14 @@ echo "PASS: IdP client secret is trimmed (and empty-after-trim refused)"
 # Configuring identity.client_secret_name (platform.yaml) or IDP_CLIENT_SECRET_NAME
 # used to be ignored: deploy.sh probed only <prefix>-idp-client-secret, asked for
 # the value anyway, and stored a second copy.
-eval "$(sed -n '/^prompt_idp()/,/^}/p;
+eval "$(sed -n '/^no_prompts()/,/^}/p;
+                /^prompt_idp()/,/^}/p;
                 /^validate_configured_idp_secret()/,/^}/p;
                 /^validate_deployment_account()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
 log_error() { printf '%s\n' "$*" >&2; }
 # shellcheck disable=SC2034,SC2329  # read by the eval'd functions, not statically
 NON_INTERACTIVE=0
+PLATFORM_CONFIG="$TMP/no-platform.yaml"
 IDP_CLIENT_SECRET_NAME="my-corp/entra-secret"
 IDP_TYPE="entra_id"
 unset IDP_CLIENT_SECRET
@@ -505,11 +507,14 @@ aws() {
             ;;
         "secretsmanager describe-secret")
             [[ "$*" == *check-prefix-idp-client-secret* ]] ;;
+        "ssm get-parameters-by-path")
+            [[ "$*" == *"--path /check/prefix/"* ]] \
+                && echo "/check/prefix/use-cases/uc/autonomy/trigger-mode" ;;
         *) return 0 ;;
     esac
 }
 # shellcheck disable=SC2034
-AWS_REGION="us-east-1"
+AWS_REGION="us-east-1" PROJECT_NAME="check" ENVIRONMENT="prefix"
 
 : > "$TMP/aws.args"
 YES=1 NON_INTERACTIVE=0 sweep_leftovers >/dev/null 2>&1 || fail "sweep failed with --yes"
@@ -523,10 +528,14 @@ grep -q "delete-log-group --log-group-name /aws/lambda/check-prefix-build-trigge
     || fail "Lambda log group not deleted with --yes: $(cat "$TMP/aws.args")"
 grep -q "delete-log-group --log-group-name check-prefix-runtime-orchestrator-BuildTriggerLogs-x" "$TMP/aws.args" \
     || fail "stack-named log group not deleted with --yes: $(cat "$TMP/aws.args")"
+# A parameter an operator command wrote outside CloudFormation (a trigger mode) would
+# make the next deployment of this project and environment start from it.
+grep -q "ssm delete-parameter --name /check/prefix/use-cases/uc/autonomy/trigger-mode" "$TMP/aws.args" \
+    || fail "leftover SSM parameter not deleted with --yes: $(cat "$TMP/aws.args")"
 
 : > "$TMP/aws.args"
 YES=0 NON_INTERACTIVE=1 sweep_leftovers >/dev/null 2>&1 || fail "sweep failed non-interactive"
-grep -q "delete-stack\|delete-secret\|delete-log-group" "$TMP/aws.args" \
+grep -q "delete-stack\|delete-secret\|delete-log-group\|ssm delete-parameter " "$TMP/aws.args" \
     && fail "NON_INTERACTIVE without --yes deleted things: $(cat "$TMP/aws.args")"
 
 : > "$TMP/aws.args"
@@ -1070,5 +1079,25 @@ grep -q 'M2MClientSecretNameV2Export' <<<"$handoff_export" \
 grep -q 'workshop-outputs-\*\.json' "$SCRIPT_DIR/../.gitignore" \
     || fail "account-specific workshop exports are not gitignored"
 echo "PASS: summaries/exports exclude unknown outputs and local exports are ignored"
+
+# (r) The Region menu never guesses, and never blocks a run that has its answers.
+# `deploy --yes` with no terminal used to stop at the menu with no message, and any
+# answer but 1 to 6 picked us-east-1.
+eval "$(sed -n '/^no_prompts()/,/^}/p; /^prompt_region()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
+log_info() { :; }
+log_warn() { printf '%s\n' "$*" >&2; }
+# shellcheck disable=SC2034  # read by the eval'd functions
+NON_INTERACTIVE=0 YES=0 PLATFORM_CONFIG="$TMP/no-platform.yaml" AWS_REGION="eu-central-1"
+prompt_region <<< $'9\n4\n' 2>/dev/null
+[ "$AWS_REGION" = "eu-central-1" ] || fail "an invalid Region answer was not asked again: $AWS_REGION"
+touch "$TMP/platform.yaml"
+PLATFORM_CONFIG="$TMP/platform.yaml" AWS_REGION="eu-central-1"
+prompt_region < /dev/null || fail "prompt_region read a terminal although platform.yaml exists"
+[ "$AWS_REGION" = "eu-central-1" ] || fail "prompt_region changed platform.yaml's Region: $AWS_REGION"
+# shellcheck disable=SC2034  # read by the eval'd functions
+PLATFORM_CONFIG="$TMP/no-platform.yaml" YES=1
+prompt_region < /dev/null || fail "prompt_region prompted under --yes"
+unset -f no_prompts prompt_region log_info log_warn
+echo "PASS: the Region menu re-asks a bad answer and is skipped with platform.yaml or --yes"
 
 echo "OK: all deploy-config checks passed"

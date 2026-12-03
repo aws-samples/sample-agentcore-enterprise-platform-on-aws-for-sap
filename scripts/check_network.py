@@ -102,18 +102,24 @@ def check_subnets_are_private(ec2, vpc_id: str, subnets: list[dict]) -> None:
                 main = table
             elif assoc.get("SubnetId"):
                 by_subnet[assoc["SubnetId"]] = table
+    # A default route to an internet gateway makes a subnet public, for IPv6 (::/0) as
+    # for IPv4. An egress-only internet gateway (eigw-) is outbound only, so it is not.
     public = [
         s["SubnetId"]
         for s in subnets
         if any(
-            r.get("DestinationCidrBlock") == "0.0.0.0/0"
+            (
+                r.get("DestinationCidrBlock") == "0.0.0.0/0"
+                or r.get("DestinationIpv6CidrBlock") == "::/0"
+            )
             and r.get("GatewayId", "").startswith("igw-")
             for r in (by_subnet.get(s["SubnetId"]) or main or {}).get("Routes", [])
         )
     ]
     if public:
         fail(
-            f"subnets {public} route 0.0.0.0/0 to an internet gateway: they are public"
+            f"subnets {public} route a default route (0.0.0.0/0 or ::/0) to an internet "
+            "gateway: they are public"
         )
     print(
         f"PASS: {len(subnets)} subnets are private, in {vpc_id}, across two AZs or more"

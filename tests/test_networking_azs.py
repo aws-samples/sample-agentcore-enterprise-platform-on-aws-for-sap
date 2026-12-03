@@ -39,3 +39,11 @@ def test_default_still_builds_two_private_subnets():
     stack, template = _synth()
     assert len(stack.private_subnet_ids) == 2
     assert len(template.find_resources("AWS::EC2::Subnet")) == 4
+
+
+def test_nat_per_az_builds_one_nat_for_each_pinned_az():
+    pinned = ["us-east-1a", "us-east-1b", "us-east-1c"]
+    _, template = _synth(availability_zones=pinned, nat_per_az=True)
+    assert len(template.find_resources("AWS::EC2::NatGateway")) == 3
+    _, template = _synth(availability_zones=pinned)
+    assert len(template.find_resources("AWS::EC2::NatGateway")) == 1

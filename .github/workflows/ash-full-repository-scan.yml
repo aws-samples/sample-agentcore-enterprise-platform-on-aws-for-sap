@@ -47,7 +47,9 @@ jobs:
           # ASH v3 reads suppressions from global_settings.suppressions, so merge
           # the allowlist there instead of appending a top-level key.
           if [ -f .ash-suppressions.yaml ]; then
-            python - .ash-suppressions.yaml .ash_config.yaml .ash.yaml <<'PY'
+            # The same suppression files as scripts/check-security.sh: each use case's and
+            # layer's own .ash.yaml beside the root one.
+            python - .ash-suppressions.yaml .ash_config.yaml .ash.yaml use-cases/*/.ash.yaml layers/*/.ash.yaml <<'PY'
           import sys
 
           import yaml

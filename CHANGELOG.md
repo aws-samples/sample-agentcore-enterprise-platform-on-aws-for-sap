@@ -5,6 +5,96 @@ here. It stays on 0.x versions while it is a sample in preview.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-03
+
+### Upgrade notes
+
+- **An exported `AWS_REGION` that differs from `platform.yaml`'s `region` now stops**
+  `design`, `doctor`, the synth and the deploy. Before, it silently moved the deployment to
+  the exported Region. Unset it, or make the two agree.
+- **`vpc.egress: nat_per_az` now builds one NAT gateway per Availability Zone**, as its name
+  says. Before, it built fewer, so an existing deployment with that setting gains NAT
+  gateways, and their hourly cost, on its next deploy.
+- **`doctor` checks an imported VPC** (`vpc.mode: import`): its CIDR must be private (or in
+  100.64.0.0/10) and inside the VPC's own ranges, and the VPC must not already have private-DNS
+  endpoints for Bedrock Runtime, ECR or CloudWatch Logs, which the platform creates.
+- **The SAP layer refuses VPC mode in a federated platform account** at synth, when
+  `security.networking` is on, `layers.sap.systems` is set and the platform has no network.
+
+### Added
+
+- **A starter console for a new SAP use case**:
+  `usecase new <name> --template sap_kit/templates/sap-use-case --with console`. The hosting
+  (private S3 behind CloudFront, the CSP and security headers), sign-in and the API's
+  plumbing come from `sap_kit/console.py` and `sap_kit/console_api.py`; the use case owns its
+  `frontend/` and `api/`. `--with <part>` adds a template's optional parts.
+
+### Fixed
+
+- `destroy` reports, and with `--yes` deletes, the SSM parameters left under the deployment's
+  own `/<project>/<env>/` path, which an operator command wrote outside CloudFormation. A use
+  case's trigger mode stayed behind, so a new deployment with the same project and
+  environment started in `auto`, not its default `manual`.
+- The production and security-focused presets allow `us.anthropic.claude-haiku-5-5` beside
+  Sonnet 4.6, still as a pinned list. A use case whose packs run on the Haiku tier, as SAP
+  exception handling's do, failed its synth on them. `design`'s static model table knows the
+  Claude 5.5 profiles, so it no longer warns that they are unknown.
+- **With `security.cloudtrail_alerting` on** (the hardened and production postures), every
+  runtime role may use the Memory's key, through AgentCore only. The Memory is encrypted with
+  the security stack's key on the caller's identity, and no runtime role could use it, so
+  every Memory write failed: the orchestrator ran without memory, and a use case's runs
+  hung. The synth guard on use-case key grants accepts `bedrock-agentcore` for the same reason.
+- `verify`'s code-interpreter prompt is worded as a request. The old one read as a prompt
+  attack to the guardrail every runtime carries when guardrails are required, so `verify`
+  failed on those deployments. `check_guardrail_enforcement` now holds it among its benign
+  prompts.
+- `usecase new` leaves out a template's build output (`build/`, `dist/`, `*.tsbuildinfo`). Building
+  a template's console in place made the next scaffold copy it, and fail on a binary file.
+- The SAP template's console waits for the sign-in callback to leave the URL before it renders
+  its routes, so a root redirect a use case adds cannot override the return to a deep link.
+- `design --profile` writes an exported `AWS_REGION` into the new `platform.yaml`, so the
+  first design no longer fails on the Region check. `destroy` also offers to delete the
+  AgentCore runtimes' own log groups, and the quickstart says `doctor`'s SAP secret check
+  passes only after step 4.
+- `doctor` lists the inference profiles the Region serves for a model it cannot find, instead
+  of guessing a prefix (it suggested `apac.` in Sydney, which serves `au.` and `global.`), and
+  fails when the account has fewer free IAM roles than a deployment creates (about 70; the
+  quota is account-wide). A deployment that ran out failed 23 minutes in.
+- With `agents.allowed_models` set, the runtime role's model grant uses the stack's partition
+  and reads `us-gov.` ids as inference profiles. In GovCloud it was an `arn:aws:` grant on a
+  foundation model, which matches nothing, so every model call would have been denied.
+- A `sap_kit` console in an opt-in Region (eu-south-2, ap-southeast-5 and others) stops at
+  synth with the reason. CloudFront's standard logging (legacy) cannot deliver to a bucket
+  there, so the deploy failed.
+- Every platform runtime gets `AWS_DEFAULT_REGION`. The agent patterns read it and fall back
+  to us-east-1, so outside us-east-1 they could call AWS in the wrong Region.
+- The X-Ray spans resource policy uses the stack's partition, not `aws`.
+- `doctor` checks `jp.`, `au.`, `ca.` and `us-gov.` model ids as inference profiles.
+- `deploy.sh deploy` no longer shows the Region, agent pattern and IdP menus when
+  `platform.yaml` exists or `--yes` is given. Without a terminal it exited 1 with no message,
+  and a Region answer other than 1 to 6 picked us-east-1; the menu now asks again.
+- `doctor` names the inference profile to set when the model is another geography's, such as
+  `eu.anthropic.claude-sonnet-4-6` for a `us.` model in eu-central-1, and no longer warns
+  that the AWS profile's default Region differs from `platform.yaml`'s.
+- The SAP layer's `verify` reads the certificate banner from the runtime version's build
+  log. It only looked after the version's update, where no session logs it, so it always
+  reported the check UNVERIFIED, and would fail in production mode.
+- `usecase add` appends the use case's own interceptor check to an existing
+  `gateway.interceptor_extensions` list. It kept only the list already there, so a
+  `platform.yaml` that followed the quickstart passed `design` and then failed its synth.
+- The SAP template's console uses `react-router` 8.5.3, which fixes six advisories against
+  8.3.0.
+- `sap_kit.functions.code_with_wheels` installs a function's dependencies with
+  `--require-hashes`, locally and in Docker, so a requirements file must be hash-locked.
+- The synth warns when an SAP access row's `read: "*"` reaches a production system; the SAP
+  template and `hello-sap` name the system they read (`read: [s4]`).
+- The SAP layer's grant on a custom catalog bucket holds only for a bucket in this account.
+- `check_network.py` counts a `::/0` route to an internet gateway as public.
+- `usecase new` quotes an `owner` or `summary` that YAML would misread, such as one with
+  `: ` in it, and keeps a template file's executable bit.
+- GitHub's ASH workflows merge each use case's and layer's own `.ash.yaml`, as the local scan
+  does.
+
 ## [0.2.0] - 2026-11-30
 
 ### Changed
@@ -119,5 +209,6 @@ Built on the platform's version 0.1.0 at commit [`83d1bdc2`](https://github.com/
   them `status`, `add-user`, `trigger-mode`, `emergency-stop`, `cost-report` and
   `production-check`.
 
+[0.2.1]: https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/releases/tag/v0.2.1
 [0.2.0]: https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aws-samples/sample-agentcore-enterprise-platform-on-aws-for-sap/releases/tag/v0.1.0

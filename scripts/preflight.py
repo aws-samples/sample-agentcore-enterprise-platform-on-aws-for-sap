@@ -10,6 +10,7 @@ never calls an AWS mutation API and never prints a secret value.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess  # nosec B404 — fixed argv, no shell, exact AWS read allow-list
@@ -23,11 +24,23 @@ DEFAULT_MANIFEST = REPO_ROOT / "platform.yaml"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+#: The interface endpoints `security.vpc.endpoints: core` creates, by the end of their
+#: service name (stacks/networking_stack.py). Secrets Manager's comes only with a
+#: migration's CA bundle, so it is not one a VPC must leave free.
+#: About how many IAM roles one deployment of the platform and a use case creates.
+ROLES_PER_DEPLOYMENT = 70
+
+CORE_ENDPOINT_SERVICES = (".bedrock-runtime", ".ecr.api", ".ecr.dkr", ".logs")
+
 READ_ONLY_AWS_CALLS = {
     ("bedrock", "get-foundation-model"),
     ("bedrock", "get-inference-profile"),
+    ("bedrock", "list-inference-profiles"),
     ("configure", "get"),
     ("ec2", "describe-subnets"),
+    ("iam", "get-account-summary"),
+    ("ec2", "describe-vpc-endpoints"),
+    ("ec2", "describe-vpcs"),
     ("secretsmanager", "get-secret-value"),
     ("sts", "get-caller-identity"),
 }
@@ -148,6 +161,7 @@ class Preflight:
             if account_matches:
                 self._check_secrets()
                 self._check_model()
+                self._check_role_headroom()
                 self._check_imported_vpc()
             self._check_migration_image()
         else:
@@ -285,9 +299,14 @@ class Preflight:
             from infra_utils.platform_config import (
                 apply_environment_overrides,
                 load_platform_config,
+                region_override_error,
             )
 
             config = load_platform_config(self.manifest)
+            # The one override that names no secret: say what it is, not "parse".
+            if problem := region_override_error(config, dict(os.environ)):
+                self.reporter.fail("AWS Region", problem)
+                return False
             self.config = apply_environment_overrides(config)
         except ModuleNotFoundError as exc:
             self.missing_dependency = True
@@ -367,19 +386,9 @@ class Preflight:
         expected = self.config.deployment.platform_account
         strategy = self.config.deployment.strategy
         region = self.config.region
-        profile_region = self.runner.run(("aws", "configure", "get", "region"))
-        if (
-            profile_region.returncode == 0
-            and profile_region.stdout
-            and profile_region.stdout != region
-        ):
-            self.reporter.warn(
-                "AWS Region",
-                f"effective design uses {region}; AWS profile default is "
-                f"{profile_region.stdout}",
-            )
-        else:
-            self.reporter.pass_("AWS Region", region)
+        # deploy.sh deploys to platform.yaml's region (its default included), and an
+        # exported AWS_REGION that contradicts it already failed loading the manifest.
+        self.reporter.pass_("AWS Region", region)
 
         if strategy == "federated":
             try:
@@ -538,7 +547,7 @@ class Preflight:
             )
             return
         geography = model.split(".", 1)[0]
-        if geography in {"apac", "eu", "global", "us"}:
+        if geography in {"apac", "au", "ca", "eu", "global", "jp", "us", "us-gov"}:
             args = (
                 "aws",
                 "bedrock",
@@ -574,11 +583,70 @@ class Preflight:
                 "`verify` proves actual invocation after build",
             )
             return
+        hint = "confirm the model ID, Region, IAM read access, and Bedrock access"
+        if geography in {"apac", "au", "ca", "eu", "global", "jp", "us", "us-gov"}:
+            # The shipped defaults are us. profiles, which no Region outside the US
+            # serves. Which prefix a Region does serve differs by model, so ask it.
+            base = model.split(".", 1)[1]
+            served = self.runner.run(
+                (
+                    "aws",
+                    "bedrock",
+                    "list-inference-profiles",
+                    "--query",
+                    (
+                        "inferenceProfileSummaries[?ends_with(inferenceProfileId, "
+                        f"'.{base}')].inferenceProfileId"
+                    ),
+                    "--output",
+                    "text",
+                    "--region",
+                    self.config.region,
+                )
+            )
+            ids = sorted(served.stdout.split()) if served.returncode == 0 else []
+            if ids:
+                hint = (
+                    f"{self.config.region} serves {', '.join(ids)}: set agents.model_id "
+                    "to one of them"
+                )
         self.reporter.fail(
             "Bedrock model",
-            f"{model} could not be discovered in {self.config.region}; confirm the "
-            "model ID, Region, IAM read access, and Bedrock access",
+            f"{model} could not be discovered in {self.config.region}; {hint}",
         )
+
+    def _check_role_headroom(self) -> None:
+        """Room under the account's IAM role quota, which every Region shares.
+
+        A deployment creates about 65 roles, and one that runs out fails at the stack
+        that asks for the next, tens of minutes in, with a rolled-back stack to remove.
+        """
+        result = self.runner.run(
+            (
+                "aws",
+                "iam",
+                "get-account-summary",
+                "--query",
+                "SummaryMap.[Roles,RolesQuota]",
+                "--output",
+                "text",
+            )
+        )
+        try:
+            roles, quota = (int(v) for v in result.stdout.split())
+        except ValueError:
+            self.reporter.warn("IAM roles", "could not read the account's role quota")
+            return
+        free = quota - roles
+        if free < ROLES_PER_DEPLOYMENT:
+            self.reporter.fail(
+                "IAM roles",
+                f"{roles} of the account's {quota} roles are in use, and a deployment "
+                f"creates about {ROLES_PER_DEPLOYMENT}: remove unused deployments, or "
+                "request a higher IAM 'Roles per account' quota in Service Quotas",
+            )
+        else:
+            self.reporter.pass_("IAM roles", f"{free} of {quota} free")
 
     def _check_imported_vpc(self) -> None:
         """An imported VPC's subnets: its own, in two AZs AgentCore supports.
@@ -630,6 +698,80 @@ class Preflight:
             self.reporter.pass_(
                 "Imported VPC", f"subnets in {vpc.vpc_id}, AZ IDs {sorted(set(zones))}"
             )
+        if vpc.endpoints != "none":
+            self._check_imported_vpc_endpoints(vpc)
+
+    def _check_imported_vpc_endpoints(self, vpc) -> None:
+        """What `endpoints: core` does to a VPC the platform does not own.
+
+        The endpoints' security group admits 443 from `security.vpc.cidr`, so that range
+        must be the VPC's own. And the endpoints turn on private DNS, which changes name
+        resolution for every workload in the VPC; one already there for the same service
+        makes the deploy fail, and means the network team runs them centrally.
+        """
+        import ipaddress
+        import json
+
+        ranges = self.runner.run(
+            (
+                "aws",
+                "ec2",
+                "describe-vpcs",
+                "--vpc-ids",
+                vpc.vpc_id,
+                "--query",
+                "Vpcs[0].CidrBlockAssociationSet[].CidrBlock",
+                "--output",
+                "json",
+            )
+        )
+        if ranges.returncode != 0:
+            self.reporter.fail("Imported VPC", f"cannot describe {vpc.vpc_id}")
+            return
+        own = [ipaddress.ip_network(c) for c in json.loads(ranges.stdout or "[]")]
+        cidr = ipaddress.ip_network(vpc.cidr)
+        if not any(cidr.subnet_of(r) for r in own):
+            self.reporter.fail(
+                "Imported VPC",
+                f"security.vpc.cidr {vpc.cidr} is not within {vpc.vpc_id}'s ranges "
+                f"{[str(r) for r in own]}: the endpoints' security group admits 443 "
+                "from it, so give the VPC's own range",
+            )
+            return
+        found = self.runner.run(
+            (
+                "aws",
+                "ec2",
+                "describe-vpc-endpoints",
+                "--filters",
+                f"Name=vpc-id,Values={vpc.vpc_id}",
+                "Name=vpc-endpoint-type,Values=Interface",
+                "--query",
+                "VpcEndpoints[?PrivateDnsEnabled].ServiceName",
+                "--output",
+                "json",
+            )
+        )
+        if found.returncode != 0:
+            self.reporter.fail("Imported VPC", f"cannot list {vpc.vpc_id}'s endpoints")
+            return
+        taken = sorted(
+            name
+            for name in json.loads(found.stdout or "[]")
+            if name.endswith(CORE_ENDPOINT_SERVICES)
+        )
+        if taken:
+            self.reporter.fail(
+                "Imported VPC",
+                f"{vpc.vpc_id} already has private-DNS endpoints {taken}: a second one "
+                "fails the deploy. Set security.vpc.endpoints: none to use them",
+            )
+            return
+        self.reporter.pass_(
+            "Imported VPC",
+            f"{vpc.cidr} is the VPC's own; no private-DNS endpoint is taken (the "
+            "platform's change name resolution for every workload in the VPC)",
+        )
 
     def _check_migration_image(self) -> None:
         assert self.config is not None

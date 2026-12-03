@@ -18,6 +18,8 @@ PY="${PY:-$REPO/.venv/bin/python}"
 
 export CDK_DEFAULT_ACCOUNT="${CDK_DEFAULT_ACCOUNT:-111111111111}"
 export CDK_DEFAULT_REGION="${CDK_DEFAULT_REGION:-us-east-1}"
+# Each fixture sets its own region; an exported AWS_REGION that differs stops the synth.
+unset AWS_REGION AWS_DEFAULT_REGION
 # The shipped presets carry placeholders (REPLACE_ME client ids, sentinel
 # account ids) on purpose; a real deploy refuses them. The gate only proves the
 # presets synthesize, so it downgrades those refusals to warnings.

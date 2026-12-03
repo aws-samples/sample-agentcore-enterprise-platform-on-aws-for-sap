@@ -4,7 +4,7 @@ Short answers, each with the page that has the detail. Each use case answers the
 about itself on its own page:
 
 <!-- use-cases:begin faq -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/faq.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/faq.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## General

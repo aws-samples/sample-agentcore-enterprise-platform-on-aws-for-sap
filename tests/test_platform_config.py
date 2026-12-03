@@ -702,3 +702,16 @@ def test_exported_org_id_does_not_replace_a_real_manifest_value_at_load():
         else:
             os.environ["ORG_ID"] = old
     assert sec.org_id == "o-realorg00001"
+
+
+def test_an_exported_region_may_not_contradict_the_manifests():
+    config = PlatformConfig.model_validate({"region": "eu-central-1"})
+    with pytest.raises(ValueError, match="AWS_REGION=us-east-1 is exported"):
+        apply_environment_overrides(config, {"AWS_REGION": "us-east-1"})
+    # The same Region, or a manifest that names none, is not a contradiction.
+    assert apply_environment_overrides(
+        config, {"AWS_REGION": "eu-central-1"}
+    ).region == ("eu-central-1")
+    assert apply_environment_overrides(
+        PlatformConfig(), {"AWS_REGION": "eu-west-1"}
+    ).region == ("eu-west-1")

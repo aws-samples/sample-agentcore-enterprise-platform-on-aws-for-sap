@@ -264,6 +264,15 @@ class SapLayerStack(cdk.Stack):
             "LayerGatewayRole",
             ctx.ssm_value(self, "gateway/role-arn"),
         )
+        if security.networking and sap.systems and not ctx.network:
+            # A federated platform account builds no VPC (it hosts no runtimes), so
+            # networking/vpc-id, which the MCP servers' subnets come from, never exists.
+            raise ValueError(
+                "the SAP layer runs its MCP servers in the platform's VPC "
+                "(security.networking), but this account builds none: a federated "
+                "platform account hosts no runtimes. Turn security.networking off for "
+                "this deployment, or deploy the SAP layer with a centralized strategy"
+            )
         self._network = (
             self._network_config() if security.networking and sap.systems else None
         )
@@ -791,6 +800,9 @@ class SapLayerStack(cdk.Stack):
                     resources=[
                         f"arn:{self.partition}:s3:::{cfg.catalog_bucket}/catalog.json"
                     ],
+                    # A bucket name is global: a typo, or the name re-registered after
+                    # a delete, would otherwise feed the server another account's catalog.
+                    conditions={"StringEquals": {"aws:ResourceAccount": self.account}},
                 )
             )
 

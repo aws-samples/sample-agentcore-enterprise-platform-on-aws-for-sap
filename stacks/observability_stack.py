@@ -240,7 +240,7 @@ class ObservabilityStack(cdk.Stack):
                 "XRaySpansResourcePolicy",
                 policy_name=f"{prefix}-transaction-search-xray",
                 policy_document=json.dumps(
-                    xray_logs_resource_policy(self.account, self.region)
+                    xray_logs_resource_policy(self.account, self.region, self.partition)
                 ),
             )
 

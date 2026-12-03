@@ -515,7 +515,7 @@ if enable_networking and not is_fed_platform:
         environment=env_name,
         enable_vpc_endpoints=_vpc.endpoints != "none",
         vpc_cidr=_vpc.cidr or ("" if _vpc.vpc_id else "10.0.0.0/16"),
-        nat_gateways=2 if _vpc.egress == "nat_per_az" else 1,
+        nat_per_az=_vpc.egress == "nat_per_az",
         vpc_id=_vpc.vpc_id,
         private_subnet_ids=_vpc.private_subnet_ids,
         org_id=org_id,
@@ -699,6 +699,13 @@ if not is_fed_platform:
     if security_stack:
         memory_stack.add_dependency(security_stack)
 
+# The key the Memory is encrypted with, which every runtime role must be able to use.
+memory_kms_key_arn = (
+    security_stack.kms_key.key_arn
+    if memory_stack and security_stack and security_stack.kms_key
+    else ""
+)
+
 # ── Gateway (MCP gateway with Lambda tool targets) — platform side only ──
 # gateway.tools in platform.yaml decides the targets; without the file the
 # sample-tool default deploys exactly as before.
@@ -841,6 +848,7 @@ if not is_fed_platform and agent_pattern != "none":
         app,
         f"{prefix}-runtime-orchestrator",
         project_name=project,
+        memory_kms_key_arn=memory_kms_key_arn,
         environment=env_name,
         component_name="orchestrator",
         log_retention_days=log_retention_days,
@@ -904,6 +912,7 @@ if enable_a2a and not is_fed_platform:
         app,
         f"{prefix}-runtime-code-agent",
         project_name=project,
+        memory_kms_key_arn=memory_kms_key_arn,
         environment=env_name,
         component_name="code-agent",
         log_retention_days=log_retention_days,
@@ -935,6 +944,7 @@ if enable_a2a and not is_fed_platform:
         app,
         f"{prefix}-runtime-research-agent",
         project_name=project,
+        memory_kms_key_arn=memory_kms_key_arn,
         environment=env_name,
         component_name="research-agent",
         log_retention_days=log_retention_days,

@@ -63,12 +63,36 @@ def _text(result: dict) -> str:
     return " ".join(c.get("text", "") for c in body.get("content") or [])
 
 
+#: How long before a runtime's `lastUpdatedAt` its build logs the certificate banner.
+BANNER_LOOKBACK_S = 30 * 60
+
+
 def session_verify(messages: list[str]) -> bool | None:
     """What the newest start banner says about verifying SAP's certificate, or None
     when no session started (messages oldest first)."""
     said = [re.search(r"Session Verify:\s*(\w+)", m) for m in messages]
     said = [m.group(1) for m in said if m]
     return said[-1] == "True" if said else None
+
+
+def current_banner(logs, group: str, updated_at) -> bool | None:
+    """`session_verify` of the runtime version `updated_at` names.
+
+    AgentCore logs the banner once per version, from the start it runs while building
+    the version, minutes before `lastUpdatedAt`; sessions never log it. The newest
+    banner in the window before the update is that version's.
+    """
+    events = [
+        e
+        for page in logs.get_paginator("filter_log_events").paginate(
+            logGroupName=group,
+            startTime=int((updated_at.timestamp() - BANNER_LOOKBACK_S) * 1000),
+            filterPattern='"Session Verify"',
+        )
+        for e in page["events"]
+    ]
+    events.sort(key=lambda e: e["timestamp"])
+    return session_verify([e["message"] for e in events])
 
 
 def unread_banner_failure(unstarted: list[str], mode: str | None) -> str | None:
@@ -80,9 +104,9 @@ def unread_banner_failure(unstarted: list[str], mode: str | None) -> str | None:
     if not unstarted or mode != "production":
         return None
     return (
-        "no session since its last update has logged the certificate banner of "
+        "the build of the current version logged no certificate banner for "
         f"{', '.join(unstarted)}, so verify cannot say it checks SAP's certificate: "
-        "start a session (any SAP read through the Gateway) and run verify again"
+        "redeploy the SAP layer and run verify again"
     )
 
 
@@ -430,16 +454,7 @@ def main() -> int:
             g["logGroupName"] == group and g.get("retentionInDays") for g in found
         ):
             sys.exit(f"FAIL: {group} keeps model content and has no retention")
-        banners = [
-            e["message"]
-            for page in logs.get_paginator("filter_log_events").paginate(
-                logGroupName=group,
-                startTime=int(r["lastUpdatedAt"].timestamp() * 1000),
-                filterPattern='"Session Verify"',
-            )
-            for e in page["events"]
-        ]
-        verifying = session_verify(banners)
+        verifying = current_banner(logs, group, r["lastUpdatedAt"])
         if verifying is False:
             sys.exit(
                 f"FAIL: {r['agentRuntimeName']} logs `Session Verify: False`, so it "
@@ -527,8 +542,8 @@ def main() -> int:
     if why := unread_banner_failure(unstarted, os.environ.get("DEPLOYMENT_MODE")):
         sys.exit(f"FAIL: {why}")
     banner = (
-        f"; UNVERIFIED certificate check, no session since its update to read the "
-        f"banner of: {', '.join(unstarted)} (run verify again)"
+        f"; UNVERIFIED certificate check, the current version's build logged no "
+        f"banner for: {', '.join(unstarted)} (redeploy the SAP layer)"
         if unstarted
         else ""
     )

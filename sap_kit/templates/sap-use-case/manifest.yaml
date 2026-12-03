@@ -8,7 +8,15 @@ platform_interface: {{platform_interface}}
 # auth and gateway for the reader client below; layer-sap for the SAP targets,
 # the layer's claim check and its access row (layers/sap/walkthrough.md).
 requires: [auth, gateway, layer-sap]
+# {{^console}}
 stacks: [uc-{{name}}]
+# {{/console}}
+# {{#console}}
+# The console stack deploys first: the main stack reads the console's URL.
+stacks: [uc-{{name}}-console, uc-{{name}}]
+# Printed in the deploy summary.
+public_outputs: [ConsoleUrl, ApiUrl]
+# {{/console}}
 entry: stack.py
 # Created by the platform on its user pool and admitted to the shared Gateway.
 # Its scope becomes uc-{{name}}/read, which the Cedar read permits key on.

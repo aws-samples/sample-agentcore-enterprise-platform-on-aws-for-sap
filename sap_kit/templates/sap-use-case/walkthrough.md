@@ -21,8 +21,24 @@ The access row is the operator's upper limit, and the SAP access claim is what t
 says it will use. Keeping them separate means a use case cannot give itself more SAP access
 than the operator allowed.
 
+<!-- {{^console}} -->
 It builds no function and no business process agent. Add those next to the SAP access claim.
 They call SAP with the reader client.
+<!-- {{/console}} -->
+<!-- {{#console}} -->
+With its starter console, `sap_kit.console.starter_console` also builds:
+
+- `<project>-<env>-uc-{{name}}-console`, deployed first: a private S3 bucket behind
+  CloudFront that serves `frontend/` with a Content-Security-Policy (CSP);
+- in the main stack: the group `{{name}}-users` on the platform's user pool (who may use
+  the console), the console's app client, the console's API (`api/`) behind the pool's
+  authorizer, and the console's `aws-exports.json`, which names the client and the API.
+
+The API admits only a token issued to the console's client for a member of
+`{{name}}-users`, then reads SAP as the reader client: `GET /systems` and
+`GET /services?system=<id>`. So SAP's logs name the reader's service account, and the
+group decides who sees what the reader may read.
+<!-- {{/console}} -->
 
 ## Enable, build, verify
 
@@ -36,8 +52,12 @@ who sets each.
 layers:
   sap:
     access:
-      {{name}}: {read: "*"}
+      {{name}}: {read: [s4]}
 ```
+
+Name each system the use case reads, here the sandbox `s4`. `read: "*"` would take in every
+system, a production one or one added later included. The synth warns when `"*"` takes in a
+production system.
 
 ```bash
 ./scripts/deploy.sh design      # the plan now lists uc-{{name}}
@@ -45,6 +65,14 @@ layers:
 ./scripts/deploy.sh verify      # runs use-cases/{{name}}/verify.py last
 ```
 
+<!-- {{#console}} -->
+The build needs Node.js and npm, or Docker as the fallback, to build the console. Add
+yourself to `{{name}}-users` in the platform's user pool, then open the `ConsoleUrl` that the
+deploy prints. Without the group, the console signs you in and the API answers 403.
+
+`verify.py` first checks that the console serves its `aws-exports.json` with the CSP and that
+the API refuses a call without a token.
+<!-- {{/console}} -->
 `verify.py` signs in as the reader. On the first system in its SAP access claim, it proves
 three things:
 
@@ -52,6 +80,33 @@ three things:
 - An SAP write is refused.
 - Under Cedar `ENFORCE`, the tool list shows no SAP write tool.
 
+<!-- {{#console}} -->
+## The console
+
+`frontend/` is a copy of the business-operations console's shell, and this use case owns it:
+change anything. It has sign-in against the platform's user pool (`src/lib/auth.ts`,
+`src/components/auth/`), a header with the pages (`src/components/AppShell.tsx`), the
+design tokens (`src/styles/globals.css`) and one page (`src/pages/HomePage.tsx`).
+The hosting, the sign-in client and the API's plumbing are `sap_kit/console.py`, and the
+API's admission check is `sap_kit/console_api.py`, so a fix to them reaches this console.
+
+- **Add a page.** Add a route and a `NAV` entry in `src/App.tsx`.
+- **Add a component.** `npx shadcn add <component>` in `frontend/` adds a stock shadcn
+  component to `src/components/ui/`.
+- **Add an API route.** Add its name to `routes=` in `stack.py` and its branch in
+  `api/index.py`, after the `admitted` check.
+
+```bash
+cd use-cases/{{name}}/frontend
+npm ci
+npm test          # vitest
+npm run build     # the typecheck and the bundle that the deploy uploads
+```
+
+The starter console needs brokered identity (Cognito): under `identity.mode: direct` the
+synth stops.
+
+<!-- {{/console}} -->
 ## Identity
 
 The Cedar permits match on the token's `scope`. This works in brokered mode (Amazon

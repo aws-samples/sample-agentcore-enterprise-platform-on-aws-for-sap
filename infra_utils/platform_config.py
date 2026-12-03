@@ -59,6 +59,9 @@ INFERENCE_PROFILES_BY_GEO: dict[str, frozenset[str]] = {
     "us": frozenset(
         {
             "anthropic.claude-sonnet-4-6",
+            "anthropic.claude-sonnet-5-5",
+            "anthropic.claude-haiku-5-5",
+            "anthropic.claude-opus-5-5",
             "anthropic.claude-sonnet-4-5-20250929-v1:0",
             "anthropic.claude-sonnet-4-20250514-v1:0",
             "anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -73,6 +76,9 @@ INFERENCE_PROFILES_BY_GEO: dict[str, frozenset[str]] = {
     "eu": frozenset(
         {
             "anthropic.claude-sonnet-4-6",
+            "anthropic.claude-sonnet-5-5",
+            "anthropic.claude-haiku-5-5",
+            "anthropic.claude-opus-5-5",
             "anthropic.claude-sonnet-4-5-20250929-v1:0",
             "anthropic.claude-sonnet-4-20250514-v1:0",
             "anthropic.claude-3-7-sonnet-20250219-v1:0",
@@ -97,6 +103,9 @@ INFERENCE_PROFILES_BY_GEO: dict[str, frozenset[str]] = {
     "global": frozenset(
         {
             "anthropic.claude-sonnet-4-6",
+            "anthropic.claude-sonnet-5-5",
+            "anthropic.claude-haiku-5-5",
+            "anthropic.claude-opus-5-5",
             "anthropic.claude-sonnet-4-5-20250929-v1:0",
             "anthropic.claude-sonnet-4-20250514-v1:0",
             "anthropic.claude-haiku-4-5-20251001-v1:0",
@@ -356,7 +365,10 @@ POSTURES: dict[str, dict] = {
         "identity": {**_ENTRA_PLACEHOLDER_IDENTITY, "mode": "direct"},
         "agents": {
             "model_id": "us.anthropic.claude-sonnet-4-6",
-            "allowed_models": ["us.anthropic.claude-sonnet-4-6"],
+            "allowed_models": [
+                "us.anthropic.claude-sonnet-4-6",
+                "us.anthropic.claude-haiku-5-5",
+            ],
             "memory": {"event_expiry_days": 30},
         },
         "gateway": {"web_search": "off"},
@@ -437,7 +449,10 @@ SHORTCUTS: dict[str, dict] = {
         "overlay": {
             "agents": {
                 "model_id": "us.anthropic.claude-sonnet-4-6",
-                "allowed_models": ["us.anthropic.claude-sonnet-4-6"],
+                "allowed_models": [
+                    "us.anthropic.claude-sonnet-4-6",
+                    "us.anthropic.claude-haiku-5-5",
+                ],
             },
             "security": {
                 "resource_policies": True,
@@ -1741,7 +1756,11 @@ class VpcConfig(BaseModel):
     # VPC's range, which the endpoint security group admits on 443.
     cidr: str = ""
     egress: Literal["nat", "nat_per_az"] = "nat"  # create mode only
-    endpoints: Literal["core", "none"] = "core"  # none: the network team's central ones
+    # core: interface endpoints for Bedrock, ECR and CloudWatch Logs, with private DNS.
+    # In an imported VPC that changes name resolution for every workload in it, and
+    # fails if one already exists (`deploy.sh doctor` checks); none: the network
+    # team's central ones.
+    endpoints: Literal["core", "none"] = "core"
     vpc_id: str = Field(default="", pattern=r"^(?:|vpc-[0-9a-f]{8,17})$")
     private_subnet_ids: list[str] = Field(default_factory=list, max_length=16)
 
@@ -1780,6 +1799,21 @@ class VpcConfig(BaseModel):
                 raise ValueError(
                     "security.vpc.cidr: give the imported VPC's CIDR (the endpoint "
                     "security group admits 443 from it), or set endpoints: none"
+                )
+            # The endpoint group admits 443 from it, so a public or catch-all range
+            # (0.0.0.0/0) would open the endpoints to the internet's addresses.
+            if self.cidr and not (
+                net.version == 4
+                and 16 <= net.prefixlen <= 28
+                and (
+                    net.is_private
+                    or net.subnet_of(ipaddress.ip_network("100.64.0.0/10"))
+                )
+            ):
+                raise ValueError(
+                    f"security.vpc.cidr {self.cidr}: give the imported VPC's own private "
+                    "IPv4 range (a /16 to /28), which the endpoint security group admits "
+                    "on 443"
                 )
             return self
         if self.endpoints == "none":
@@ -3808,6 +3842,24 @@ def load_platform_config(path: str | Path) -> PlatformConfig:
     return PlatformConfig.model_validate(raw)
 
 
+def region_override_error(
+    config: PlatformConfig, environ: dict[str, str]
+) -> str | None:
+    """An exported AWS_REGION that differs from the Region platform.yaml sets.
+
+    Every other override is deliberate, but many shells export AWS_REGION for other
+    work, and it would silently move the whole deployment to another Region.
+    """
+    exported = environ.get("AWS_REGION", "")
+    if exported and "region" in config.model_fields_set and exported != config.region:
+        return (
+            f"AWS_REGION={exported} is exported, but platform.yaml sets region: "
+            f"{config.region}. Unset AWS_REGION, set it to {config.region}, or change "
+            "platform.yaml's region"
+        )
+    return None
+
+
 def apply_environment_overrides(
     config: PlatformConfig, environ: dict[str, str] | None = None
 ) -> PlatformConfig:
@@ -3820,6 +3872,8 @@ def apply_environment_overrides(
     Empty values are ignored, matching deploy.sh's fill-if-unset behavior.
     """
     env = environ if environ is not None else dict(os.environ)
+    if problem := region_override_error(config, env):
+        raise ValueError(problem)
     raw = config.model_dump()
 
     def put(path: tuple[str, ...], value: object) -> None:
@@ -3903,7 +3957,7 @@ def apply_environment_overrides(
     return PlatformConfig.model_validate(raw)
 
 
-def allowed_model_resources(models: list[str]) -> list[str]:
+def allowed_model_resources(models: list[str], partition: str = "aws") -> list[str]:
     """IAM resource ARNs for the runtime role's BedrockModels statement.
 
     A geo-prefixed entry (us., eu., ...) is a cross-region inference-profile
@@ -3919,25 +3973,26 @@ def allowed_model_resources(models: list[str]) -> list[str]:
     https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html):
     the profile ARN, the Regional foundation model, and the foundation model
     with an empty Region (global routing). The geo-prefix match below only
-    covers 2-4 letter prefixes, so `global.` is handled first.
+    covers 2-4 letter prefixes and `us-gov.`, so `global.` is handled first.
+    `partition` is the stack's: a grant in `aws` never matches in GovCloud.
     """
     resources: list[str] = []
     for m in models:
         if m.startswith("global."):
             base = m[len("global.") :]
             resources += [
-                f"arn:aws:bedrock:*:*:inference-profile/{m}",
-                f"arn:aws:bedrock:*::foundation-model/{base}*",
-                f"arn:aws:bedrock:::foundation-model/{base}*",
+                f"arn:{partition}:bedrock:*:*:inference-profile/{m}",
+                f"arn:{partition}:bedrock:*::foundation-model/{base}*",
+                f"arn:{partition}:bedrock:::foundation-model/{base}*",
             ]
             continue
-        prefix_match = re.match(r"^[a-z]{2,4}\.", m)
+        prefix_match = re.match(r"^(?:[a-z]{2,4}|us-gov)\.", m)
         base = m[prefix_match.end() :] if prefix_match else m
         if prefix_match and "." in base:
-            resources.append(f"arn:aws:bedrock:*:*:inference-profile/{m}")
+            resources.append(f"arn:{partition}:bedrock:*:*:inference-profile/{m}")
         else:
             base = m
-        resources.append(f"arn:aws:bedrock:*::foundation-model/{base}*")
+        resources.append(f"arn:{partition}:bedrock:*::foundation-model/{base}*")
     return list(dict.fromkeys(resources))  # dedupe, order preserved
 
 

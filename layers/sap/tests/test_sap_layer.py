@@ -1364,6 +1364,17 @@ def test_a_custom_catalog_is_readable_by_its_runtime_only(tmp_path):
     }
     assert sorted(map(len, grants.values())) == [0, 1]
     assert f"{CATALOG}/catalog.json" in json.dumps(grants)
+    # Only this account's bucket of that name: the name alone is global.
+    (statement,) = [
+        st
+        for r in resources.values()
+        if r["Type"] == "AWS::IAM::Policy"
+        for st in r["Properties"]["PolicyDocument"]["Statement"]
+        if st["Action"] == "s3:GetObject"
+    ]
+    assert statement["Condition"] == {
+        "StringEquals": {"aws:ResourceAccount": "111111111111"}
+    }
 
 
 def test_the_moved_resources_keep_their_first_stacks_cost_tag(tmp_path):
@@ -1786,6 +1797,36 @@ def test_verify_reads_the_newest_certificate_banner():
     assert verify.session_verify([off, on]) is True
     assert verify.session_verify([on, off]) is False
     assert verify.session_verify([]) is None
+
+
+def test_verify_reads_the_banner_the_versions_build_logged():
+    # AgentCore logs the banner from the start it runs while building the version,
+    # minutes before lastUpdatedAt; reading only after it found none, ever.
+    from datetime import datetime, timezone
+
+    spec = importlib.util.spec_from_file_location("sap_verify", LAYER / "verify.py")
+    verify = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify)
+    updated = datetime(2026, 12, 2, 19, 23, 18, tzinfo=timezone.utc)
+    at = lambda m: int(updated.timestamp() * 1000) - m * 60_000
+    events = [
+        {"timestamp": at(2), "message": "||    Session Verify: True    ||"},
+        {"timestamp": at(16), "message": "||    Session Verify: False    ||"},
+        {"timestamp": at(45), "message": "||    Session Verify: False    ||"},
+    ]
+
+    class Logs:
+        def get_paginator(self, _):
+            return self
+
+        def paginate(self, startTime, **_):
+            return [{"events": [e for e in events if e["timestamp"] >= startTime]}]
+
+    assert verify.current_banner(Logs(), "g", updated) is True
+    events[0]["message"] = "no banner here"
+    assert verify.current_banner(Logs(), "g", updated) is False
+    events[:2] = []
+    assert verify.current_banner(Logs(), "g", updated) is None
 
 
 def test_an_undelivered_write_alert_lands_in_a_dlq_that_alarms(tmp_path):
@@ -2492,3 +2533,60 @@ def test_verify_does_not_take_a_throttled_probe_for_a_refusal():
 
     with pytest.raises(ClientError):
         _check(_Events(probe="throttled"))
+
+
+def test_a_federated_platform_account_refuses_the_layer_in_vpc_mode(tmp_path):
+    # The platform account of a federated deployment builds no VPC, so the layer's
+    # networking/vpc-id would not exist at deploy: the synth says so first.
+    config = _config(
+        {"systems": {"s4": BASIC}},
+        security={"networking": True},
+        deployment={
+            "strategy": "federated",
+            "platform_account": "111111111111",
+            "workload_accounts": ["222222222222"],
+        },
+    )
+    result = synth(tmp_path, config, use_cases=LAYER / "tests" / "fixtures")
+    assert result.returncode != 0
+    assert "a federated platform account hosts no runtimes" in result.stderr
+
+
+def test_read_all_warns_when_it_takes_in_a_production_system(tmp_path):
+    import aws_cdk as cdk
+    import aws_cdk.assertions
+
+    from infra_utils.platform_config import PlatformConfig
+
+    def claim(read) -> cdk.Stack:
+        platform = PlatformConfig.model_validate(
+            {
+                "project": "acme",
+                "environment": "dev",
+                "region": "us-west-2",
+                "security": {"cedar": {"enabled": True}},
+                "gateway": {"interceptor_extensions": [CHECK]},
+                "layers": {
+                    "sap": {
+                        "systems": {
+                            "sbx": BASIC,
+                            "prd": {**BASIC, "system_role": "production"},
+                        },
+                        "access": {"hello-sap": {"read": read}},
+                    }
+                },
+            }
+        )
+        ctx = UseCaseContext("acme", "dev", platform, region="us-west-2")
+        stack = cdk.Stack(cdk.App(outdir=str(tmp_path / "cdk.out")), "uc")
+        sap = access.SapAccess(ctx, "hello-sap")
+        sap.claim(stack, callers=["app"], read=sap.reads)
+        return stack
+
+    warning = aws_cdk.assertions.Match.string_like_regexp("production system.*prd")
+    aws_cdk.assertions.Annotations.from_stack(claim("*")).has_warning("*", warning)
+    # Named on purpose, or not at all: no warning.
+    for read in (["prd"], ["sbx"]):
+        aws_cdk.assertions.Annotations.from_stack(claim(read)).has_no_warning(
+            "*", warning
+        )

@@ -7,7 +7,7 @@ or code, where that name is different.
 Each use case defines its own terms, such as its cases and its controls, in its own glossary:
 
 <!-- use-cases:begin glossary -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/glossary.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/glossary.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## Building blocks
@@ -24,7 +24,7 @@ The figure uses the included use cases as its example.
 | **Layer** | Shared resources that several use cases build on. The SAP layer is the first. [Layers](../../layers/README.md) | `layers:` |
 | **Business process agent** | The agent inside a use case that does the work, often by following written procedures. A use case can have one, several or none. Not the same as a coding agent (see Skill). | |
 | **Gateway** | The AgentCore Gateway. Every tool an agent calls goes through it, so every call is checked in one place. Not the SAP Gateway (see [SAP terms](#sap-terms)). [Gateway](../modules/gateway.md) | |
-| **Gateway target** | One set of tools behind the Gateway. Each SAP system is a target named `sap-<system>`, such as `sap-s4`. A tool's full name is the target, three underscores and the tool, such as `sap-s4___read_entity`. | `<target>___<tool>` |
+| **Gateway target** | One set of tools behind the Gateway. Each SAP system is a target named `sap-<system>`, such as `sap-s4`. A tool's full name is the target, three underscores and the tool, such as `sap-s4___odata_read`. | `<target>___<tool>` |
 | **AWS for SAP MCP Server** | The AWS server that turns a tool call into an OData call to SAP. The SAP layer runs one per SAP system. [SAP layer](../../layers/sap/walkthrough.md) | |
 
 ## Platform services

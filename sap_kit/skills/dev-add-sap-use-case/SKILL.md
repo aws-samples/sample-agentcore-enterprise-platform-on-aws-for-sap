@@ -33,6 +33,12 @@ so a use case that seeds test data checks it first. Most of the time is the depl
 `requires`, its `reader` client and its `platform_interface`: the stack claims for that
 client, and the synth refuses a `platform_interface` that is not the platform's.
 
+Add `--with console` when people need a web page for it. The use case then also gets a
+starter console: `frontend/` and `api/index.py`, which it owns, around the sign-in, hosting
+and API plumbing in `sap_kit/console.py`. Its walkthrough's "The console" section says how
+to add a page or a route, and that a user needs the `<name>-users` group. Skip it when a
+desktop MCP client, a ticket or a chat answers the need; a console is more to secure.
+
 The use case may already exist in another repository. Then add it instead of scaffolding
 it, and continue at step 2:
 
@@ -70,8 +76,11 @@ SAP and fails its synth with the line to add. Read-only, as in its `platform.exa
 layers:
   sap:
     access:
-      <name>: {read: "*"}   # or {read: [s4]}
+      <name>: {read: [s4]}   # name each system it reads
 ```
+
+Avoid `read: "*"`. It takes in every system, a production one or one added later included, and
+the synth warns when it reaches a production system.
 
 ## 3. Deploy
 

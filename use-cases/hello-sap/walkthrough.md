@@ -36,8 +36,12 @@ who sets each.
 layers:
   sap:
     access:
-      hello-sap: {read: "*"}
+      hello-sap: {read: [s4]}
 ```
+
+Name each system the use case reads, here the sandbox `s4`. `read: "*"` would take in every
+system, a production one or one added later included. The synth warns when `"*"` takes in a
+production system.
 
 ```bash
 ./scripts/deploy.sh design      # the plan now lists uc-hello-sap

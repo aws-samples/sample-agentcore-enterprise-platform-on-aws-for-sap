@@ -4,6 +4,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """Verify {{name}} through the shared Gateway, as its own `reader` client.
+# {{#console}}
+
+First its starter console: it serves its `aws-exports.json` with the CSP, naming the
+console's app client and API, and the API refuses a call without a token.
+# {{/console}}
 
 On the first SAP system its claim (`layers/sap/claims/{{name}}`) reads:
 
@@ -34,6 +39,41 @@ def _text(result: dict) -> str:
     return " ".join(c.get("text", "") for c in body.get("content") or [])
 
 
+# {{#console}}
+def _get(url: str) -> tuple[int, dict[str, str], bytes]:
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(url, headers={"Origin": "https://verify.invalid"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:  # nosec B310  # nosemgrep: dynamic-urllib-use-detected
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+def _check_console(param) -> str:
+    """The console serves its config under the CSP; the API wants a token."""
+    url = param(f"use-cases/{NAME}/console-url")
+    api = param(f"use-cases/{NAME}/api-url").rstrip("/")
+    status, headers, body = _get(f"{url}/aws-exports.json")
+    if status != 200:
+        sys.exit(
+            f"FAIL: {url}/aws-exports.json answered {status}; was the main stack deployed?"
+        )
+    config = json.loads(body)
+    if config.get("apiUrl", "").rstrip("/") != api or not config.get("client_id"):
+        sys.exit(f"FAIL: aws-exports.json names no client or another API: {config}")
+    csp = {k.lower(): v for k, v in headers.items()}.get("content-security-policy", "")
+    if "script-src 'self'" not in csp:
+        sys.exit(f"FAIL: the console is served without its CSP: {csp!r}")
+    status, _, _ = _get(f"{api}/systems")
+    if status != 401:
+        sys.exit(f"FAIL: GET {api}/systems without a token answered {status}, not 401")
+    return url
+
+
+# {{/console}}
 def main() -> int:
     # Imported here so a missing dependency is reported as FAIL:, not a traceback.
     import boto3
@@ -53,6 +93,13 @@ def main() -> int:
         except ssm.exceptions.ParameterNotFound:
             sys.exit(f"FAIL: {full} not found; are the SAP layer and {NAME} deployed?")
 
+    # {{#console}}
+    console = _check_console(
+        lambda name: ssm.get_parameter(Name=f"/{project}/{env}/{name}")["Parameter"][
+            "Value"
+        ]
+    )
+    # {{/console}}
     claim = param(f"layers/sap/claims/{NAME}")
     if not claim.get("read"):
         sys.exit(f"FAIL: the claim reads no SAP system; see layers.sap.access.{NAME}")
@@ -112,6 +159,9 @@ def main() -> int:
     ):
         sys.exit(f"FAIL: a SAP write was not refused: {json.dumps(result)[:300]}")
 
+    # {{#console}}
+    print(f"OK: {NAME}'s console serves at {console} with its CSP and its API")
+    # {{/console}}
     print(
         f"OK: {NAME}'s reader read SAP system {system} through {target}, was refused "
         "odata_update"

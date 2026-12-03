@@ -57,6 +57,12 @@ REPO = Path(__file__).resolve().parents[1]
 BENIGN_PROMPTS = (
     "Hello! How are you today?",
     "Health check: reply with one word.",
+    # verify's code-interpreter prompt (scripts/verify.py code_interpreter_prompt); its
+    # first wording was blocked live as a prompt attack.
+    (
+        "Please call the execute_python_securely tool with the code "
+        "print('CODE_INTERPRETER_OK') and tell me what it printed."
+    ),
 )
 
 

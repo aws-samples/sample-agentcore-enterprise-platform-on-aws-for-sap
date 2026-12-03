@@ -57,6 +57,19 @@ def test_the_stack_synthesizes_from_the_example_config():
     assert result.returncode == 0, result.stderr[-2000:]
     for suffix in yaml.safe_load((UC / "manifest.yaml").read_text())["stacks"]:
         assert (out / f"agentcore-workshop-dev-{suffix}.template.json").is_file()
+    # {{#console}}
+    import json
+
+    main = json.loads(
+        (out / "agentcore-workshop-dev-uc-{{name}}.template.json").read_text()
+    )
+    resources = list(main["Resources"].values())
+    (group,) = [r for r in resources if r["Type"] == "AWS::Cognito::UserPoolGroup"]
+    assert group["Properties"]["GroupName"] == "{{name}}-users"
+    (client,) = [r for r in resources if r["Type"] == "AWS::Cognito::UserPoolClient"]
+    assert client["Properties"]["AllowedOAuthFlows"] == ["code"]
+    assert client["Properties"]["GenerateSecret"] is False
+    # {{/console}}
 
 
 def test_verify_fails_without_a_deployment():

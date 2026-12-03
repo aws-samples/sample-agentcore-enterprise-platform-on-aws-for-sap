@@ -12,7 +12,7 @@ Each use case has its own removal page. It adds what is specific to the use case
 of its stacks, the data it keeps, and the clean-up outside AWS:
 
 <!-- use-cases:begin remove -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/operating/removal.md#use-case-removal) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/operating/removal.md#use-case-removal) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../use-cases/claude-3p-on-bedrock/README.md#remove) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../use-cases/hello-sap/walkthrough.md#remove) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -114,7 +114,9 @@ deployment's `platform.yaml` and AWS credentials for its account.
 8. **Verify.** `./scripts/deploy.sh verify` ends with
    `OK: all <n> checks passed for this footprint`, and no line names the use case.
 9. **Delete what the destroy left:** the log groups in
-   [Retained data](#retained-data), and the retained data when your retention plan allows it.
+   [Retained data](#retained-data), the retained data when your retention plan allows it, and
+   any SSM parameters left under `/<project>/<env>/use-cases/<name>/`, which the use case's
+   operator commands write outside CloudFormation.
 10. **Clean up outside AWS:** app registrations and groups in your identity provider (IdP), and
     anything the use case's removal page lists, such as users on a connected system.
 

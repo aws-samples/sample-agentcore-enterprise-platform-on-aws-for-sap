@@ -158,7 +158,13 @@ materialize_preset() {
     {
         echo "${MATERIALIZE_HEADER}${profile}.yaml by deploy.sh. Safe to edit — this header"
         echo "# only marks that --profile may regenerate the file. Remove it to protect edits."
-        cat "$src"
+        # An exported AWS_REGION must match the manifest's (design refuses a
+        # contradiction), so start the file in that Region.
+        if [ -n "${AWS_REGION:-}" ]; then
+            sed -E "s/^region: [a-z0-9-]+/region: ${AWS_REGION}/" "$src"
+        else
+            cat "$src"
+        fi
     } > "$dst"
     log_info "Profile '$profile' materialized as platform.yaml (the deployment manifest)"
 }
@@ -710,8 +716,14 @@ check_org_id() {
 # ═══════════════════════════════════════════════════════════════
 # Interactive Configuration (Requirement 3)
 # ═══════════════════════════════════════════════════════════════
+# The prompts fill in a deployment with no platform.yaml. With one, its values are the
+# answers, and --yes asks for none: a prompt there only blocks a run with no terminal.
+no_prompts() {
+    [ "${NON_INTERACTIVE:-0}" = "1" ] || [ "${YES:-0}" = "1" ] || [ -f "$PLATFORM_CONFIG" ]
+}
+
 prompt_region() {
-    if [ "${NON_INTERACTIVE:-0}" = "1" ]; then return; fi
+    if no_prompts; then return; fi
     echo ""
     echo "Available regions:"
     echo "  1) us-east-1 (N. Virginia)"
@@ -720,20 +732,25 @@ prompt_region() {
     echo "  4) eu-central-1 (Frankfurt)"
     echo "  5) ap-northeast-1 (Tokyo)"
     echo "  6) ap-southeast-1 (Singapore)"
-    read -rp "Select region [${AWS_REGION:+saved: }${AWS_REGION:-1}]: " choice
-    case "${choice:-keep}" in
-        1) AWS_REGION="us-east-1" ;; 2) AWS_REGION="us-west-2" ;;
-        3) AWS_REGION="eu-west-1" ;; 4) AWS_REGION="eu-central-1" ;;
-        5) AWS_REGION="ap-northeast-1" ;; 6) AWS_REGION="ap-southeast-1" ;;
-        keep) AWS_REGION="${AWS_REGION:-us-east-1}" ;;
-        *) AWS_REGION="us-east-1" ;;
-    esac
+    local choice
+    while :; do
+        read -rp "Select region [${AWS_REGION:+saved: }${AWS_REGION:-1}]: " choice
+        case "${choice:-keep}" in
+            1) AWS_REGION="us-east-1" ;; 2) AWS_REGION="us-west-2" ;;
+            3) AWS_REGION="eu-west-1" ;; 4) AWS_REGION="eu-central-1" ;;
+            5) AWS_REGION="ap-northeast-1" ;; 6) AWS_REGION="ap-southeast-1" ;;
+            keep) AWS_REGION="${AWS_REGION:-us-east-1}" ;;
+            # Never guess a Region: a typo would deploy everything to us-east-1.
+            *) log_warn "Enter 1 to 6, or press Enter to keep ${AWS_REGION:-us-east-1}"; continue ;;
+        esac
+        break
+    done
     export CDK_DEFAULT_REGION="$AWS_REGION"
     log_info "Region set to: $AWS_REGION"
 }
 
 prompt_agent_pattern() {
-    if [ "${NON_INTERACTIVE:-0}" = "1" ]; then return; fi
+    if no_prompts; then return; fi
     # shellcheck disable=SC2206  # deliberate word split: AGENT_PATTERNS is a fixed literal list
     local choice i=1 pats=($AGENT_PATTERNS)
     echo ""
@@ -752,7 +769,7 @@ prompt_agent_pattern() {
 }
 
 prompt_idp() {
-    if [ "${NON_INTERACTIVE:-0}" = "1" ]; then return; fi
+    if no_prompts; then return; fi
     if [ -n "${IDP_TYPE:-}" ]; then
         echo ""
         read -rp "IdP: ${IDP_TYPE} (saved) — keep? [Y/n]: " keep
@@ -1173,6 +1190,7 @@ sweep_leftovers() {
             for log_prefix in \
                 "/aws/codebuild/${PREFIX}-" \
                 "/aws/lambda/${PREFIX}-" \
+                "/aws/bedrock-agentcore/runtimes/${PREFIX//-/_}_" \
                 "${PREFIX}-"; do
                 aws logs describe-log-groups \
                     --log-group-name-prefix "$log_prefix" \
@@ -1198,6 +1216,32 @@ sweep_leftovers() {
                         || log_error "Could not delete log group $log_group"
                 done <<< "$service_logs"
             fi
+        fi
+    fi
+
+    # Parameters an operator command wrote under this deployment's own path, outside
+    # CloudFormation (a use case's trigger mode, for one). Left behind, a new deployment
+    # with the same project and environment would start from them, not its defaults.
+    # The path is this deployment's alone: /<project>/<env>/ never matches <env>-2.
+    local ssm_left
+    ssm_left=$(aws ssm get-parameters-by-path --path "/${PROJECT_NAME}/${ENVIRONMENT}/" \
+        --recursive --query "Parameters[].Name" --output text \
+        --region "$AWS_REGION" 2>/dev/null | tr '\t' '\n' | grep -v '^None$' | grep . || true)
+    if [ -n "$ssm_left" ]; then
+        log_warn "SSM parameters left under /${PROJECT_NAME}/${ENVIRONMENT}/ after destroy:"
+        echo "$ssm_left" | sed 's/^/    /'
+        ans="n"
+        case "$confirm" in
+            yes) ans="y" ;;
+            ask) read -rp "Delete these parameters? [y/N]: " ans ;;
+            no)  log_warn "Leaving them (NON_INTERACTIVE without --yes)." ;;
+        esac
+        if [[ "$ans" =~ ^[Yy] ]]; then
+            while IFS= read -r s; do
+                aws ssm delete-parameter --name "$s" --region "$AWS_REGION" \
+                    && log_info "Deleted parameter: $s" \
+                    || log_error "Could not delete parameter $s"
+            done <<< "$ssm_left"
         fi
     fi
 

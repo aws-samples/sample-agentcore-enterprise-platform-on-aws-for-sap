@@ -107,7 +107,7 @@ and works without SAP or any use case. [Concepts](docs/start/concepts.md) define
 | Review the security controls | [Security controls](docs/SECURITY_CONTROLS.md) and [Posture tiers](docs/POSTURE_TIERS.md) |
 | Use an AI coding assistant | The [`start-here`](sap_kit/skills/start-here/SKILL.md) skill |
 | See every page | [Documentation index](docs/start/README.md) |
-| See what changed | [Changelog](CHANGELOG.md) for Accelerator v0.2.0 |
+| See what changed | [Changelog](CHANGELOG.md) for Accelerator v0.2.1 |
 
 ## Security and license
 

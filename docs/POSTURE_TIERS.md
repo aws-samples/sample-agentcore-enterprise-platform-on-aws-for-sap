@@ -4,11 +4,11 @@
 
 Each posture tier maps to one preset: **workshop** is `presets/greenfield.yaml`, **secure** is `presets/security-focused.yaml`, **production** is `presets/production.yaml`. The table lists every security and observability key the presets set, with the raw preset value for each tier. A key a preset does not set is shown as `— (default)`: the platform default applies (see [platform.yaml reference](PLATFORM_YAML.md)). Rows in bold differ between tiers.
 
-`deploy.sh design --journey J --topology T --posture P` names postures differently: **workshop** is `--posture dev`; **secure** is `--posture hardened` plus these settings of `security-focused.yaml`, which `--posture hardened` alone does not make: `agents.allowed_models: [us.anthropic.claude-sonnet-4-6]`, `observability.alarms: false`, `security.cedar.enabled: true`, `security.cedar.mode: LOG_ONLY`, `security.egress_filter: true`, `security.org_id: o-xxxxxxxxxx`, `security.require_guardrails: true`, `security.resource_policies: true`; **production** is `--posture production`.
+`deploy.sh design --journey J --topology T --posture P` names postures differently: **workshop** is `--posture dev`; **secure** is `--posture hardened` plus these settings of `security-focused.yaml`, which `--posture hardened` alone does not make: `agents.allowed_models: [us.anthropic.claude-sonnet-4-6, us.anthropic.claude-haiku-5-5]`, `observability.alarms: false`, `security.cedar.enabled: true`, `security.cedar.mode: LOG_ONLY`, `security.egress_filter: true`, `security.org_id: o-xxxxxxxxxx`, `security.require_guardrails: true`, `security.resource_policies: true`; **production** is `--posture production`.
 
 | key | workshop | secure | production |
 |---|---|---|---|
-| **`agents.allowed_models`** | **— (default)** | **`[us.anthropic.claude-sonnet-4-6]`** | **`[us.anthropic.claude-sonnet-4-6]`** |
+| **`agents.allowed_models`** | **— (default)** | **`[us.anthropic.claude-sonnet-4-6, us.anthropic.claude-haiku-5-5]`** | **`[us.anthropic.claude-sonnet-4-6, us.anthropic.claude-haiku-5-5]`** |
 | **`agents.memory.event_expiry_days`** | **— (default)** | **— (default)** | **`30`** |
 | **`deployment.mode`** | **— (default)** | **— (default)** | **`production`** |
 | `gateway.tools` | `[sample-tool]` | `[sample-tool]` | `[sample-tool]` |
@@ -46,7 +46,7 @@ The table lists the security and observability keys each posture layer sets on i
 
 | key | dev | hardened | production |
 |---|---|---|---|
-| **`agents.allowed_models`** | **— (default)** | **— (default)** | **`[us.anthropic.claude-sonnet-4-6]`** |
+| **`agents.allowed_models`** | **— (default)** | **— (default)** | **`[us.anthropic.claude-sonnet-4-6, us.anthropic.claude-haiku-5-5]`** |
 | **`agents.memory.event_expiry_days`** | **— (default)** | **— (default)** | **`30`** |
 | **`deployment.mode`** | **`workshop`** | **— (default)** | **`production`** |
 | **`gateway.web_search`** | **— (default)** | **— (default)** | **`off`** |

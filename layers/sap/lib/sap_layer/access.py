@@ -160,7 +160,7 @@ class SapAccess:
                 f"use case {use_case!r} has no row in layers.sap.access, so it may not "
                 "reach SAP. Add one to platform.yaml, for example:\n"
                 "layers:\n  sap:\n    access:\n"
-                f'      {use_case}: {{read: "*", bypass_gateway: []}}'
+                f"      {use_case}: {{read: [<system>], bypass_gateway: []}}"
             )
         self.reads = self.config.reads(use_case)
         self.writes = self.config.writes(use_case)
@@ -205,6 +205,21 @@ class SapAccess:
         """
         write = {s: list(ops) for s, ops in (write or {}).items() if ops}
         self._within(read, write)
+        # `read: "*"` takes in every system, one added later included, so a production
+        # landscape reaches this use case without anyone naming it.
+        implied = sorted(
+            s
+            for s in read
+            if self.config.access[self.use_case].read == "*"
+            and self.config.systems[s].system_role == "production"
+        )
+        if implied:
+            cdk.Annotations.of(stack).add_warning_v2(
+                "sap-layer:read-all-production",
+                f'layers.sap.access.{self.use_case} reads every SAP system (read: "*"), '
+                f"so it reads the production system(s) {', '.join(implied)}. Name the "
+                "systems it needs in `read`, a production one only on purpose.",
+            )
         if not callers:
             raise ValueError("a claim names at least one calling app")
         platform = self.ctx.platform

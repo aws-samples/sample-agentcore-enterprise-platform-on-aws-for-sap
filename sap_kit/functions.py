@@ -43,13 +43,22 @@ def log_group(scope: Construct, id: str, ctx: UseCaseContext) -> logs.LogGroup:
     return log_retention.log_group(scope, id, ctx.log_retention_days, ctx.production)
 
 
-# pip's flags for wheels that run on the functions below: arm64, CPython 3.13.
+# pip's flags for wheels that run on the functions below: arm64, CPython 3.13, and only
+# the files a hash-locked requirements.txt names, whatever index the host uses.
 _LAMBDA_WHEELS = [
     "--platform=manylinux2014_aarch64",
     "--implementation=cp",
     "--python-version=3.13",
     "--only-binary=:all:",
+    "--require-hashes",
 ]
+
+
+#: The Docker fallback's install, with the same lock requirement as the local one.
+_DOCKER_INSTALL = (
+    "pip install --only-binary=:all: --require-hashes -r requirements.txt"
+    " -t /asset-output && cp *.py /asset-output/"
+)
 
 
 @jsii.implements(cdk.ILocalBundling)
@@ -82,7 +91,13 @@ class _PipWheels:
 
 
 def code_with_wheels(src: Path) -> _lambda.Code:
-    """`src`'s modules plus its pinned `requirements.txt`, as arm64 binary wheels."""
+    """`src`'s modules plus its `requirements.txt`, as arm64 binary wheels.
+
+    The file is a lock: every package, dependencies included, pinned with its hashes
+    (`uv pip compile requirements.in --generate-hashes --python-platform
+    aarch64-manylinux2014 --python-version 3.13 --only-binary :all:`). pip refuses one
+    without them, so a dependency cannot change under the asset's own hash.
+    """
     return _lambda.Code.from_asset(
         str(src),
         exclude=ASSET_EXCLUDE,
@@ -93,10 +108,7 @@ def code_with_wheels(src: Path) -> _lambda.Code:
             command=[
                 "bash",
                 "-c",
-                (
-                    "pip install --only-binary=:all: -r requirements.txt"
-                    " -t /asset-output && cp *.py /asset-output/"
-                ),
+                _DOCKER_INSTALL,
             ],
         ),
     )

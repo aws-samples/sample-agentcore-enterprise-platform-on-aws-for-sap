@@ -153,6 +153,20 @@ def test_merge_adds_missing_keys_only():
     assert base["gateway"]["tools"] == ["a"]
 
 
+def test_merge_appends_the_use_cases_own_interceptor_check():
+    # The platform quickstart adds the SAP layer's check first; keeping only that list
+    # dropped the use case's check, and its synth failed after design had passed.
+    sap = {"path": "layers/sap/sap_check", "target_prefixes": ["sap-"]}
+    own = {"path": "use-cases/x/x_check", "target_prefixes": ["x-", "sap-"]}
+    base = {"gateway": {"interceptor_extensions": [dict(sap)]}}
+    extra = {"gateway": {"interceptor_extensions": [dict(sap), own]}}
+    added, kept = usecase.merge_missing(base, extra)
+    assert base["gateway"]["interceptor_extensions"] == [sap, own]
+    assert added == ["gateway.interceptor_extensions[use-cases/x/x_check]"]
+    assert kept == []
+    assert usecase.to_fill_in(base, added) == []
+
+
 def test_placeholders_and_secrets_are_left_to_fill_in():
     config = {
         "layers": {"l": {"systems": {"s": {"base_url": "https://x.example.com/"}}}},

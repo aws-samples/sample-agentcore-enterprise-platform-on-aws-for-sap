@@ -62,6 +62,18 @@ def _of(template: dict, kind: str) -> list[dict]:
             },
             "egress applies only",
         ),
+        (
+            {"vpc_id": VPC, "private_subnet_ids": SUBNETS, "cidr": "0.0.0.0/0"},
+            "own private",
+        ),
+        (
+            {"vpc_id": VPC, "private_subnet_ids": SUBNETS, "cidr": "52.0.0.0/16"},
+            "own private",
+        ),
+        (
+            {"vpc_id": VPC, "private_subnet_ids": SUBNETS, "cidr": "10.0.0.0/8"},
+            "own private",
+        ),
         ({"endpoints": "none"}, "needs an imported vpc_id"),
         ({"cidr": "10.1.0.0/24"}, "/16 to /22"),
         ({"cidr": "10.1.0.1/16"}, "host bits"),

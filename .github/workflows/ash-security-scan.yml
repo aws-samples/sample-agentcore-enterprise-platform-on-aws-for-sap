@@ -82,7 +82,9 @@ jobs:
           # ASH v3 reads suppressions from global_settings.suppressions, so merge
           # the allowlist there instead of appending a top-level key.
           if [ -f "${GITHUB_WORKSPACE}/.ash-suppressions.yaml" ]; then
-            python - "${GITHUB_WORKSPACE}/.ash-suppressions.yaml" .ash_config.yaml "${GITHUB_WORKSPACE}/.ash.yaml" <<'PY'
+            # The same suppression files as scripts/check-security.sh: each use case's and
+            # layer's own .ash.yaml beside the root one.
+            python - "${GITHUB_WORKSPACE}/.ash-suppressions.yaml" .ash_config.yaml "${GITHUB_WORKSPACE}/.ash.yaml" "${GITHUB_WORKSPACE}"/use-cases/*/.ash.yaml "${GITHUB_WORKSPACE}"/layers/*/.ash.yaml <<'PY'
           import sys
 
           import yaml

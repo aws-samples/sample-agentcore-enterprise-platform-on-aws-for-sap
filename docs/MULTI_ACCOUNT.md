@@ -127,6 +127,10 @@ a message naming both — the config-file version of "wrong account".
 
 ## Limits on each side
 
+- Each side deploys only its own stacks: the platform account has no `memory` and no
+  runtimes, and a workload account has no `auth` or `gateway`. A layer or use case whose
+  manifest `requires` stacks from both sides is refused at `design` and synth, with a message
+  naming what is missing. A use case's own page says whether it supports this topology.
 - The workload agent gets exactly the tools the platform gateway exposes —
   tool governance (Cedar, egress filter, target approval) is enforced in one
   place, and workload teams cannot widen it.

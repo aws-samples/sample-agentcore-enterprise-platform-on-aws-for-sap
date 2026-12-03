@@ -410,3 +410,19 @@ def test_interceptor_uses_the_pinned_version_for_every_call(monkeypatch):
     assert fake.calls
     assert all(c["guardrailVersion"] == "7" for c in fake.calls)
     assert all(c["guardrailIdentifier"] == "gr-1" for c in fake.calls)
+
+
+def test_verifys_code_interpreter_prompt_is_one_of_the_benign_prompts(monkeypatch):
+    # Its first wording ("Use X to run ... reply with one word.") was blocked live as a
+    # prompt attack, so verify failed on every deployment that requires guardrails.
+    import importlib.util
+
+    check = _load_check_module(monkeypatch)
+    spec = importlib.util.spec_from_file_location(
+        "verify", REPO / "scripts" / "verify.py"
+    )
+    verify = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verify)
+    prompt = verify.code_interpreter_prompt(verify.DEFAULT_REQUIRED_TOOL)
+    assert prompt in check.BENIGN_PROMPTS
+    assert "reply with one word" not in prompt

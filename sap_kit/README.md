@@ -34,13 +34,44 @@ serve:
   tracing, the asset excludes, and its own log group at `ctx.log_retention_days`. `code` is
   a source directory or a built `Code`. Add your grants to the function it returns.
 - `code_with_wheels(src)`: the modules in `src` plus the packages in its `requirements.txt`,
-  as arm64 binary wheels.
+  as arm64 binary wheels. The file must be a hash lock, every package pinned with its hashes,
+  compiled with `uv pip compile requirements.in --generate-hashes --python-platform
+  aarch64-manylinux2014 --python-version 3.13 --only-binary :all:`. pip refuses anything else.
 - `log_group(scope, id, ctx)`: a log group at the platform's retention, kept on delete in
   production. Use it for a resource that is not one of these functions.
 - `gateway_lambda_target(scope, id, name=, fn=, tools=, gateway_id=, gateway_role=)`: the
   target `name` on the shared Gateway, which serves `tools` from `fn`. It allows the Gateway
   role to invoke `fn` only, which is what the shared-role check allows. The synth fails if a
   tool name is over the length limit.
+
+## Hosting a web console
+
+`sap_kit/console.py` hosts a use case's single-page app (SPA) on private S3 behind
+CloudFront. Only the hosting is shared, so a fix to the security headers or the logging
+reaches every console. The UI code stays in the use case.
+
+- `ConsoleStack(app, id, ctx=, name=, root=, frontend="frontend", sources=(), connect=())`:
+  the bucket, the distribution with its Content-Security-Policy (CSP) and security
+  headers, and the SPA. `npm run build` in `root/frontend` must write `build/`. The stack
+  publishes `console-url`, `console-bucket` and `console-distribution-id` under
+  `use-cases/<name>/`. `connect` adds `connect-src` origins to the CSP, each formatted
+  with `{region}`.
+- `console_url(stack, ctx, name)`: the URL, for the app client's callback URL and the API's
+  CORS origin. Deploy the console stack first.
+- `console_client(stack, ctx, name=, pool=, url=)`: the console's public app client on the
+  platform's user pool (brokered identity), for the authorization-code grant at `url`. It
+  follows the platform's rules for a client on the shared pool, which app.py checks.
+- `starter_console(app, stack, ctx, name=, root=, routes=)`: a whole console around the use
+  case's `frontend/` and its API function in `api/`: the console stack, a `<name>-users`
+  group, the app client, a GET per route behind the pool's authorizer, and
+  `aws-exports.json`. It returns the function, for the use case's own grants.
+  `sap_kit/console_api.py` is the request side: `admitted(claims)` and `response()`.
+- `publish_config(stack, ctx, name=, config=)`: writes `config` as `aws-exports.json`, from
+  a stack that deploys after the API. `sign_in(issuer_url=, client_id=, url=, api_scope=)`
+  builds its sign-in settings.
+
+The distribution serves only the static bundle. Every data call must go to the use case's
+API, which carries its own WebACL in production.
 
 ## The MCP Gateway proxy
 
@@ -118,6 +149,24 @@ layer. It contains:
 `sap_kit/skills/dev-add-sap-use-case/SKILL.md` (linked from `.claude/skills/`) walks a coding
 agent through the rest: the `layers.sap.access` row, deploy, verify, and what adding a write
 takes.
+
+### With a starter console
+
+`--with console` adds a web console to the same template:
+
+```bash
+./scripts/deploy.sh usecase new <name> --template sap_kit/templates/sap-use-case --with console
+```
+
+The use case then owns `frontend/` (a copy of the business-operations console's shell:
+sign-in, a header with the pages, the design tokens, and one page that lists each system's
+SAP services) and `api/index.py` (the route handlers, which read SAP as the `reader`
+client). `starter_console` in `sap_kit/console.py` builds the rest: the console stack, the
+`<name>-users` group, the app client, the API behind the pool's authorizer, and
+`aws-exports.json`. Every route runs `sap_kit/console_api.py`'s `admitted` first, which the
+API links to rather than copies, so a fix to the hosting, the sign-in or the admission check
+reaches every console. `verify.py` also checks the console's configuration, its CSP and the
+API's 401. Without `--with console`, the template generates what it always has.
 
 ## Skills
 

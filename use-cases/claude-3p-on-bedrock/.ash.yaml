@@ -47,3 +47,9 @@ global_settings:
     reason: The URLs are this deployment's Gateway URL from SSM and the resource_metadata URL it returns;
       both are refused unless they start with https://, so no file:// URL can be opened.
     expiration: '2027-11-01'
+  # gitleaks runs inside ASH only in GitHub's container scan; locally it is
+  # `check-security.sh gitleaks`, with .gitleaks.toml.
+  - rule_id: generic-api-key
+    path: use-cases/claude-3p-on-bedrock/stack.py
+    reason: "RELEASE_KEY_FPR is the fingerprint of Anthropic's public GPG release key (downloads.claude.ai/keys/claude-code.asc), which the build uses to verify the Claude Code binary. A public key fingerprint, not a secret; the line carries gitleaks:allow."
+    expiration: '2027-11-01'

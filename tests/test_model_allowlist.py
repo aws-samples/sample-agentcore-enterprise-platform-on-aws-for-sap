@@ -150,7 +150,7 @@ def test_global_and_geo_mixed_dedupe_shared_foundation_model():
 
 def test_bedrock_statement_is_scoped_by_the_allowlist_with_wildcard_fallback():
     source = RUNTIME_STACK.read_text()
-    assert "allowed_model_resources(allowed_models)" in source, (
+    assert "allowed_model_resources(allowed_models, partition)" in source, (
         "the BedrockModels statement must derive its resources from the allow-list"
     )
     # The fallback (empty allow-list) must stay the historical wildcards so
@@ -200,5 +200,17 @@ def test_security_preset_pins_the_allowlist():
     from infra_utils.platform_config import load_platform_config
 
     config = load_platform_config(REPO / "presets" / "security-focused.yaml")
-    assert config.agents.allowed_models == [SONNET]
+    # Still a pinned list: plus the Haiku tier the shipped packs run their routine cases on.
+    assert config.agents.allowed_models == [SONNET, "us.anthropic.claude-haiku-5-5"]
     assert config.agents.model_id == SONNET
+
+
+def test_the_model_grant_is_in_the_stacks_partition():
+    # In GovCloud an arn:aws: grant never matches, so every model call is denied.
+    from infra_utils.platform_config import allowed_model_resources
+
+    model = "us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0"
+    assert allowed_model_resources([model], "aws-us-gov") == [
+        f"arn:aws-us-gov:bedrock:*:*:inference-profile/{model}",
+        "arn:aws-us-gov:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0*",
+    ]

@@ -122,7 +122,9 @@ def _is_own(value, resources: dict, own_exports: tuple[str, ...]) -> bool:
 # grant to requests those services make for the principal, so the key is never
 # directly callable: a bare kms:Decrypt would decrypt anything the CMK sealed,
 # including the platform's own Memory.
-KEY_VIA_SERVICES = ("dynamodb", "s3", "logs", "sns", "sqs")
+# bedrock-agentcore: the platform Memory every use-case runtime writes to is encrypted with
+# the key, on the caller's identity.
+KEY_VIA_SERVICES = ("dynamodb", "s3", "logs", "sns", "sqs", "bedrock-agentcore")
 _VIA_SERVICE_RE = re.compile(
     rf"^({'|'.join(KEY_VIA_SERVICES)})\.[a-z0-9-]+\.amazonaws\.com$"
 )

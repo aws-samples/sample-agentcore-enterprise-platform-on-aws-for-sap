@@ -73,6 +73,28 @@ def test_scaffold_creates_its_files_and_they_load(sandbox, capsys):
     assert "deploy.sh design" in out and "deploy.sh verify" in out
 
 
+def test_a_summary_that_is_not_plain_yaml_is_quoted(sandbox):
+    uc, _ = sandbox
+    summary = "SAP services: listed by the reader #1"
+    assert run(uc, "new", "quoted-summary", "--summary", summary) == 0
+    discover_use_cases.cache_clear()
+    assert discover_use_cases(uc)["quoted-summary"].summary == summary
+
+
+def test_sections_keep_or_drop_a_parts_lines():
+    text = "a\n# {{#x}}\nwith\n# {{/x}}\n# {{^x}}\nwithout\n# {{/x}}\nb\n"
+    assert usecase.sections(text, {"x"}) == "a\nwith\nb\n"
+    assert usecase.sections(text, set()) == "a\nwithout\nb\n"
+    with pytest.raises(SystemExit, match="not closed"):
+        usecase.sections("# {{#x}}\n", set())
+
+
+def test_an_unknown_part_is_refused(sandbox, capsys):
+    uc, _ = sandbox
+    assert run(uc, "new", "no-parts", "--with", "console") == 1
+    assert "offers no part console" in capsys.readouterr().err
+
+
 def test_manifest_gains_the_entry_and_keeps_its_comments(sandbox):
     uc, manifest = sandbox
     before = manifest.read_text()
@@ -167,3 +189,19 @@ def test_flag_shaped_name_fails_closed(sandbox):
     uc, _ = sandbox
     assert run(uc, "new", "-lead") == 2  # argparse usage error; nothing written
     assert not (uc / "-lead").exists()
+
+
+def test_a_templates_build_output_is_not_copied(tmp_path):
+    # Building a template's console in place leaves build/ and .tsbuildinfo files, and
+    # copying them into a new use case crashed the scaffold on a binary file.
+    template = tmp_path / "t"
+    (template / "frontend" / "build").mkdir(parents=True)
+    (template / "frontend" / "build" / "x.bin").write_bytes(b"\xfc\x00")
+    (template / "frontend" / "tsconfig.tsbuildinfo").write_text("{}")
+    (template / "frontend" / "main.ts").write_text("// {{name}}")
+    (template / "manifest.yaml").write_text("name: {{name}}\n")
+    written = usecase.scaffold(
+        "demo-a", "o", "s", [], tmp_path / "out", dry_run=False, template=template
+    )
+    names = sorted(p.name for p in written)
+    assert names == ["main.ts", "manifest.yaml"], names

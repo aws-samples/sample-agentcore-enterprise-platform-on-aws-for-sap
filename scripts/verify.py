@@ -75,9 +75,13 @@ REQUIRED_TOOLS = {
 
 def code_interpreter_prompt(tool: str) -> str:
     """The prompt that makes a pattern run the marker through its tool."""
+    # Worded as a request: an order to run code that then dictates the reply's form read
+    # as a prompt attack to the guardrail every runtime carries when guardrails are
+    # required, so verify failed on the production posture. check_guardrail_enforcement
+    # holds this wording among its benign prompts.
     return (
-        f"Use {tool} to run print('{CODE_INTERPRETER_MARKER}'). "
-        "After the tool succeeds, reply with one word."
+        f"Please call the {tool} tool with the code print('{CODE_INTERPRETER_MARKER}') "
+        "and tell me what it printed."
     )
 
 

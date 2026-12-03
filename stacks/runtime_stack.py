@@ -173,6 +173,8 @@ class RuntimeStack(cdk.Stack):
         # Memory is shared, so this is what keeps one tenant's conversations
         # out of another's runtime.
         memory_actor_prefix: str = "",
+        # The key the platform's Memory is encrypted with (the security stack's), or "".
+        memory_kms_key_arn: str = "",
         # ── Migration (image-source) mode ──
         # Set source_image (registry ref) or build_context (local dir) and the
         # stack builds the migration adapter (migration/adapter/) ON TOP of the
@@ -561,6 +563,7 @@ class RuntimeStack(cdk.Stack):
             runtime_prefix=f"{project_name}_{environment}_".replace("-", "_"),
             credential_provider_names=credential_provider_names,
             memory_actor_prefix=memory_actor_prefix,
+            memory_kms_key_arn=memory_kms_key_arn,
             sdk_local_identity=runtime_type == "a2a_agent",
         )
         if migration_secret_names:
@@ -594,6 +597,8 @@ class RuntimeStack(cdk.Stack):
             "ENVIRONMENT": environment,
             "COMPONENT_NAME": component_name,
             "AWS_REGION_NAME": self.region,
+            # The agent patterns read AWS_DEFAULT_REGION and fall back to us-east-1.
+            "AWS_DEFAULT_REGION": self.region,
             "SOURCE_HASH": source_hash,
         }
         if memory_actor_prefix:
@@ -861,6 +866,7 @@ class RuntimeStack(cdk.Stack):
         runtime_prefix: str = "",
         credential_provider_names: list[str] | None = None,
         memory_actor_prefix: str = "",
+        memory_kms_key_arn: str = "",
         sdk_local_identity: bool = False,
     ) -> None:
         """Attach the standard AgentCore Runtime permissions to a role.
@@ -953,7 +959,7 @@ class RuntimeStack(cdk.Stack):
                     "bedrock:ConverseStream",
                 ],
                 resources=(
-                    allowed_model_resources(allowed_models)
+                    allowed_model_resources(allowed_models, partition)
                     if allowed_models
                     else [
                         f"arn:{partition}:bedrock:*::foundation-model/*",
@@ -1183,3 +1189,19 @@ class RuntimeStack(cdk.Stack):
             )
         for stmt in statements:
             role.add_to_policy(stmt)
+        if memory_kms_key_arn:
+            # Memory encrypts with this key on the caller's identity (AgentCore's forward
+            # access sessions), so without it every CreateEvent fails "Unable to perform
+            # KMS operations". Only through AgentCore, so the key opens nothing else.
+            role.add_to_policy(
+                iam.PolicyStatement(
+                    sid="AgentCoreMemoryKey",
+                    actions=["kms:Decrypt", "kms:GenerateDataKey*", "kms:DescribeKey"],
+                    resources=[memory_kms_key_arn],
+                    conditions={
+                        "StringEquals": {
+                            "kms:ViaService": f"bedrock-agentcore.{stack.region}.amazonaws.com"
+                        }
+                    },
+                )
+            )

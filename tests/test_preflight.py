@@ -62,6 +62,7 @@ class FakeRunner:
             ("aws", "bedrock", "get-inference-profile"): CommandResult(
                 0, f"arn:aws:bedrock:us-east-1:{ACCOUNT}:inference-profile/test"
             ),
+            ("aws", "iam", "get-account-summary"): CommandResult(0, "120\t1000"),
         }
         for prefix, result in defaults.items():
             if call[: len(prefix)] == prefix:
@@ -406,9 +407,112 @@ security:
         _assert_read_only_aws_calls(runner.calls)
 
 
+def test_preflight_checks_what_core_endpoints_do_to_an_imported_vpc(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    import json
+
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    vpc = "vpc-0abc1234def56789a"
+    path = _manifest(tmp_path)
+    path.write_text(
+        path.read_text()
+        + f"""
+security:
+  networking: true
+  vpc:
+    vpc_id: {vpc}
+    private_subnet_ids: [subnet-0aaa1111bbbb2222c, subnet-0ddd3333eeee4444f]
+    cidr: 10.1.0.0/16
+"""
+    )
+    subnets = [[f"subnet-{i}", vpc, z] for i, z in enumerate(["use1-az1", "use1-az2"])]
+    for ranges, endpoints, expected in [
+        (["10.1.0.0/16"], [], "10.1.0.0/16 is the VPC's own"),
+        (["10.9.0.0/16"], [], "is not within"),
+        (
+            ["10.0.0.0/8"],
+            ["com.amazonaws.us-east-1.ecr.dkr"],
+            "already has private-DNS endpoints ['com.amazonaws.us-east-1.ecr.dkr']",
+        ),
+    ]:
+        runner = FakeRunner(
+            {
+                ("aws", "ec2", "describe-subnets"): CommandResult(
+                    0, json.dumps(subnets)
+                ),
+                ("aws", "ec2", "describe-vpcs"): CommandResult(0, json.dumps(ranges)),
+                ("aws", "ec2", "describe-vpc-endpoints"): CommandResult(
+                    0, json.dumps(endpoints)
+                ),
+            }
+        )
+        _preflight(path, runner, tmp_path).run()
+        assert expected in capsys.readouterr().out
+        _assert_read_only_aws_calls(runner.calls)
+
+
 def test_preflight_fails_node_below_the_minor_floor(tmp_path: Path, capsys) -> None:
     for version, ok in (("v20.18.1", False), ("v22.11.0", False), ("v22.12.0", True)):
         runner = FakeRunner({("node", "--version"): CommandResult(0, version)})
         _preflight(_manifest(tmp_path), runner, tmp_path).run()
         output = capsys.readouterr().out
         assert (f"[FAIL] node: {version}" in output) is not ok, (version, output)
+
+
+def test_a_us_model_in_an_eu_region_names_the_eu_profile(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    # The shipped default is a us. profile; outside the US it is invalid, and the fix
+    # is one line the failure should give.
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    path = _manifest(tmp_path)
+    path.write_text(
+        path.read_text().replace("region: us-east-1", "region: eu-central-1")
+    )
+    runner = FakeRunner(
+        {
+            ("aws", "bedrock", "get-inference-profile"): CommandResult(
+                1, stderr="nope"
+            ),
+            # Which prefix a Region serves differs by model: doctor asks it.
+            ("aws", "bedrock", "list-inference-profiles"): CommandResult(
+                0, "eu.anthropic.claude-sonnet-4-6\tglobal.anthropic.claude-sonnet-4-6"
+            ),
+        }
+    )
+
+    _preflight(path, runner, tmp_path).run()
+
+    assert (
+        "eu-central-1 serves eu.anthropic.claude-sonnet-4-6, "
+        "global.anthropic.claude-sonnet-4-6: set agents.model_id"
+    ) in capsys.readouterr().out
+
+
+def test_an_exported_region_that_contradicts_the_manifest_fails(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    # deploy.sh would deploy to the exported Region, not the one platform.yaml names.
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    result = _preflight(_manifest(tmp_path), FakeRunner(), tmp_path).run()
+    assert result != 0
+    assert (
+        "AWS_REGION=us-west-2 is exported, but platform.yaml sets region: us-east-1"
+        in (capsys.readouterr().out)
+    )
+
+
+def test_too_few_iam_roles_left_fails_before_the_deploy(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    # Seen live: 999 of 1000 roles, and the deploy failed 23 minutes in.
+    monkeypatch.delenv("AWS_REGION", raising=False)
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    runner = FakeRunner(
+        {("aws", "iam", "get-account-summary"): CommandResult(0, "990\t1000")}
+    )
+    assert _preflight(_manifest(tmp_path), runner, tmp_path).run() != 0
+    assert "990 of the account's 1000 roles are in use" in capsys.readouterr().out

@@ -11,5 +11,7 @@ layers:
   sap:
     access:
       # The operator sets this row: the most SAP access {{name}} may have. Its claim
-      # (stack.py) may use less, never more. Read-only: name no write here.
-      {{name}}: {read: "*"}
+      # (stack.py) may use less, never more. Read-only: name no write here. Name each
+      # system it reads: `read: "*"` would take in every system, a production one or
+      # one added later included, and the synth warns when it does.
+      {{name}}: {read: [s4]}

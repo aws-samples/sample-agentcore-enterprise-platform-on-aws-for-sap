@@ -42,6 +42,7 @@ class NetworkingStack(cdk.Stack):
         vpc_cidr: str = "10.0.0.0/16",
         enable_vpc_endpoints: bool = False,
         nat_gateways: int = 1,
+        nat_per_az: bool = False,
         vpc_id: str = "",
         private_subnet_ids: list[str] | None = None,
         org_id: str = "",
@@ -63,10 +64,11 @@ class NetworkingStack(cdk.Stack):
             if availability_zones
             else {"max_azs": DEFAULT_MAX_AZS}
         )
-        # Production (retain_data) gets at least one NAT per AZ so a single-AZ
-        # failure does not cut egress; otherwise security.vpc.egress decides.
+        # One NAT per AZ in use, so a single-AZ failure does not cut egress: asked
+        # for by security.vpc.egress: nat_per_az, and always so in production
+        # (retain_data).
         az_count = len(availability_zones) if availability_zones else DEFAULT_MAX_AZS
-        if retain_data:
+        if nat_per_az or retain_data:
             nat_gateways = max(nat_gateways, az_count)
 
         if vpc_id:

@@ -6,7 +6,8 @@
 """Use-case scaffolding and operations: `deploy.sh usecase new|add|remove|list|run`.
 
     usecase.py new <name> [--owner X] [--summary "..."] [--requires a,b]
-                          [--template DIR] [--manifest platform.yaml] [--dry-run]
+                          [--template DIR] [--with PART]... [--manifest platform.yaml]
+                          [--dry-run]
     usecase.py add <git-url|path> [--ref REF] [--replace]
     usecase.py remove <name>
     usecase.py list
@@ -14,7 +15,9 @@
     usecase.py run --layer <name> <verb> [args...]
 
 `new` copies use-cases/_template/ (or --template) to use-cases/<name>/ with the {{tokens}}
-filled in (in file names too), then names the use case in platform.yaml's `use_cases:` block so the
+filled in (in file names too). A template may offer optional parts: `--with console`
+adds its `+console/` folder, and keeps the lines between `{{#console}}` and
+`{{/console}}` (those between `{{^console}}` and `{{/console}}` without it). Then it names the use case in platform.yaml's `use_cases:` block so the
 next `deploy.sh build` deploys it and `deploy.sh verify` verifies it. The edit
 to platform.yaml is textual, not a YAML round-trip: the file carries comments
 worth keeping, and PyYAML would drop every one of them.
@@ -94,6 +97,50 @@ def fill(text: str, tokens: dict[str, str]) -> str:
     return text
 
 
+def yaml_scalar(value: str) -> str:
+    """`value` as it stands after `key: ` in YAML: plain when that reads back as `value`,
+    else double-quoted (JSON is YAML). A summary with ": " in it, say, needs the quotes."""
+    try:
+        if yaml.safe_load(f"k: {value}") == {"k": value}:
+            return value
+    except yaml.YAMLError:
+        pass
+    return json.dumps(value)
+
+
+def template_parts(template: Path) -> list[str]:
+    """The optional parts a template offers: its `+<part>/` folders."""
+    return sorted(p.name[1:] for p in template.glob("+*") if p.is_dir())
+
+
+_SECTION = re.compile(r"\{\{([#^/])([a-z][a-z0-9-]*)\}\}")
+
+
+def sections(text: str, parts: set[str]) -> str:
+    """Keep or drop the lines between a part's markers; drop the marker lines.
+
+    `{{#part}}` keeps what follows when the part is chosen, `{{^part}}` when it is
+    not, and `{{/part}}` ends either. A marker is a line of its own, in the file's
+    comment syntax (`# {{#console}}`), so the template itself stays valid code.
+    """
+    out: list[str] = []
+    dropping: list[bool] = []
+    for line in text.splitlines(keepends=True):
+        m = _SECTION.search(line)
+        if m:
+            kind, part = m.groups()
+            if kind == "/":
+                dropping.pop()
+            else:
+                dropping.append((part in parts) != (kind == "#"))
+            continue
+        if not any(dropping):
+            out.append(line)
+    if dropping:
+        raise SystemExit("a template section is not closed with {{/part}}")
+    return "".join(out)
+
+
 def scaffold(
     name: str,
     owner: str,
@@ -102,10 +149,18 @@ def scaffold(
     root: Path,
     dry_run: bool,
     template: Path = TEMPLATE,
+    parts: list[str] | tuple = (),
 ) -> list[Path]:
     """Copy template/ → root/<name>/ with tokens filled. Returns the files."""
     if not (template / "manifest.yaml").is_file():
         raise SystemExit(f"{template} is not a use-case template: no manifest.yaml")
+    offered = template_parts(template)
+    unknown = sorted(set(parts) - set(offered))
+    if unknown:
+        raise SystemExit(
+            f"{template} offers no part {', '.join(unknown)}; "
+            f"it offers: {', '.join(offered) or 'none'}"
+        )
     dest = root / name
     if dest.exists():
         raise SystemExit(
@@ -123,11 +178,40 @@ def scaffold(
         # A template's .ash.yaml is copied: the new use case owns the suppressions for
         # its own files, such as its test's secret NAME placeholders.
         if src.is_dir() or any(
-            (p.startswith(".") and p != ".ash.yaml") or p == "__pycache__"
+            (p.startswith(".") and p != ".ash.yaml")
+            # Build output a template folder gathers when its console is built in place.
+            or p in ("__pycache__", "node_modules", "build", "dist")
+            or p.endswith(".tsbuildinfo")
             for p in rel.split("/")
         ):
             continue
-        text = fill(src.read_text(), tokens)
+        # An optional part's files land at the use case's root, and only when chosen.
+        if rel.startswith("+"):
+            part, _, rel = rel[1:].partition("/")
+            if part not in parts:
+                continue
+        target = dest / fill(rel, tokens)
+        if src.is_symlink():
+            # A link to shared code stays a link, so a fix to that code reaches this
+            # use case too (sap_kit/console_api.py, say). The asset copies its target.
+            written.append(target)
+            if not dry_run:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(os.path.relpath(src.resolve(), target.parent))
+            continue
+        if rel == "manifest.yaml":
+            # The manifest is YAML: the free-text values are quoted where their plain
+            # form would not read back. Other files take the text as it is.
+            text = fill(
+                sections(src.read_text(), set(parts)),
+                {
+                    **tokens,
+                    "owner": yaml_scalar(owner),
+                    "summary": yaml_scalar(summary),
+                },
+            )
+        else:
+            text = fill(sections(src.read_text(), set(parts)), tokens)
         if rel == "manifest.yaml" and requires:
             text = re.sub(
                 r"^requires: \[.*\]$",
@@ -135,14 +219,14 @@ def scaffold(
                 text,
                 flags=re.MULTILINE,
             )
-        # File names take the tokens too: tests/test_{{name}}.py is unique per use case,
-        # since every use case's tests/ shares one pytest session.
-        target = dest / fill(rel, tokens)
+        # File names take the tokens too (target above): tests/test_{{name}}.py is
+        # unique per use case, since every use case's tests/ shares one pytest session.
         written.append(target)
         if not dry_run:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
-            if rel == "verify.py":
+            # verify.py runs as a script, and so does a file the template keeps executable.
+            if rel == "verify.py" or os.access(src, os.X_OK):
                 target.chmod(0o755)
     return written
 
@@ -199,7 +283,14 @@ def cmd_new(a: argparse.Namespace) -> int:
         [r.strip() for r in a.requires.split(",") if r.strip()] if a.requires else []
     )
     files = scaffold(
-        a.name, a.owner, a.summary, requires, root, a.dry_run, Path(a.template)
+        a.name,
+        a.owner,
+        a.summary,
+        requires,
+        root,
+        a.dry_run,
+        Path(a.template),
+        a.parts,
     )
     note = enable_in_manifest(a.name, manifest, a.dry_run)
     tracked = None if a.dry_run else list_in_gitignore(a.name, root, keep=True)
@@ -336,9 +427,29 @@ def merge_missing(base: dict, extra: dict, at: str = "") -> tuple[list[str], lis
             more, same = merge_missing(base[key], value, path + ".")
             added += more
             kept += same
+        elif _entries(value) and _entries(base[key]):
+            # A list of entries, such as interceptor_extensions: the use case's own
+            # must be there too, after the operator's, or its synth fails. Matched
+            # by `path`; a list of plain values (allowed_models) is kept as it is.
+            have = {_entry_key(e) for e in base[key]}
+            new = [e for e in value if _entry_key(e) not in have]
+            base[key] += new
+            added += [f"{path}[{_entry_key(e)}]" for e in new]
         elif base[key] != value:
             kept.append(path)
     return added, kept
+
+
+def _entries(value) -> bool:
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(isinstance(e, dict) for e in value)
+    )
+
+
+def _entry_key(entry: dict) -> str:
+    return str(entry.get("path") or entry.get("name") or sorted(entry.items()))
 
 
 def _leaves(value, at: str):
@@ -356,6 +467,8 @@ def to_fill_in(config: dict, added: list[str]) -> list[str]:
     """The added values an operator must replace: placeholders, and secrets to create."""
     todo = []
     for path in added:
+        if "[" in path:  # an appended list entry: a check's path, never a secret
+            continue
         value = config
         for key in path.split("."):
             value = value[key]
@@ -613,6 +726,14 @@ def main(argv: list[str] | None = None) -> int:
         "--template",
         default=str(TEMPLATE),
         help="directory to copy, default use-cases/_template",
+    )
+    n.add_argument(
+        "--with",
+        dest="parts",
+        action="append",
+        default=[],
+        metavar="PART",
+        help="add an optional part the template offers (its +PART/ folder), e.g. console",
     )
     n.add_argument("--dry-run", action="store_true")
     n.set_defaults(fn=cmd_new)

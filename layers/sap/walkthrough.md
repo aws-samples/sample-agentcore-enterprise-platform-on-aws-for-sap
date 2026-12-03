@@ -42,6 +42,9 @@ SAP is reached two ways.
 
 ## Enable
 
+In the federated topology the layer deploys on the platform side only: it needs the Gateway,
+which a workload account does not have ([Multi-account](../../docs/MULTI_ACCOUNT.md#limits-on-each-side)).
+
 Add the layer's check and one entry per SAP system to `platform.yaml`:
 
 ```yaml

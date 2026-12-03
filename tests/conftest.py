@@ -36,3 +36,9 @@ os.environ.setdefault("CDK_CONTEXT_JSON", '{"aws:cdk:bundling-stacks": []}')
 # synthesizes offline, as scripts/check-contract.sh does; the tests of the pinning
 # itself pass their own environ.
 os.environ.setdefault("AGENTCORE_SKIP_AZ_PINNING", "1")
+
+# An exported AWS_REGION that differs from a config's `region` stops preflight and the
+# synth, so a developer's shell would fail tests that CI passes. A test of that check sets
+# its own.
+for _name in ("AWS_REGION", "AWS_DEFAULT_REGION"):
+    os.environ.pop(_name, None)

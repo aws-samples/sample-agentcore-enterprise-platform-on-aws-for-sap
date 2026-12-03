@@ -6,7 +6,7 @@ and adds one use case. Each step is one action, and each checkpoint says what yo
 A use case can also have its own quickstart, with the steps for that use case:
 
 <!-- use-cases:begin quickstart -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -47,6 +47,9 @@ pip install -r requirements.txt
 
 This writes `platform.yaml` from the `greenfield` preset, checks it and prints the stacks it
 will create. Open `platform.yaml` and set the project name, the environment and the Region.
+Outside the US, also set `agents.model_id` to an inference profile your Region serves, such
+as `eu.anthropic.claude-sonnet-4-6` in an EU Region or `global.anthropic.claude-sonnet-4-6`:
+the preset's `us.` profile works only in the US. `doctor` lists the ones your Region serves.
 
 Then add the SAP layer's check, one entry for your SAP system, and Cedar in `ENFORCE` mode.
 Merge each top-level key into the key that is already in the file:
@@ -85,7 +88,7 @@ repository, so install it into this checkout first with `usecase add`
 under `layers.sap.access`, and any interceptor check of its own.
 
 <!-- use-cases:begin enable -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -97,7 +100,8 @@ under `layers.sap.access`, and any interceptor check of its own.
 
 > **Checkpoint: the design is valid.** *You proved:* your configuration loads, and your machine
 > and account are ready. *Why it matters:* the deploy stops on the same checks, but later and
-> more slowly. *If not:* fix every `[FAIL]` that `doctor` prints, then run both again.
+> more slowly. *If not:* fix every `[FAIL]` that `doctor` prints, then run both again. The
+> SAP system's secret is the exception: step 4 creates it, and `doctor` passes after that.
 
 ## 4. Store the SAP password
 

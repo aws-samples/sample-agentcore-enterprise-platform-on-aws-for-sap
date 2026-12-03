@@ -19,7 +19,7 @@ Roles come in scopes, from the widest to the narrowest. This page covers the two
 Each use case adds its own roles in narrower scopes, and gives the group that grants each one:
 
 <!-- use-cases:begin roles -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## Platform roles

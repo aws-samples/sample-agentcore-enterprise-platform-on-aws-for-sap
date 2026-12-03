@@ -23,6 +23,7 @@ agents:
   model_id: us.anthropic.claude-sonnet-4-6
   allowed_models:
     - us.anthropic.claude-sonnet-4-6
+    - us.anthropic.claude-haiku-5-5   # the tier packs use for routine cases
   memory:
     event_expiry_days: 30
 

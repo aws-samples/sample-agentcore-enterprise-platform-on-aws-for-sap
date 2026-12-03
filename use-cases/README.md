@@ -63,7 +63,7 @@ so adding one to the catalog is the only change a new use case needs here.
 <!-- use-cases:begin catalog -->
 | Use case | What it does | Repository |
 |---|---|---|
-| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.0/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the operator console and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
+| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the operator console and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
 <!-- use-cases:end -->
 
 The use cases in this checkout that list their pages (`docs:` in `manifest.yaml`):
@@ -87,7 +87,7 @@ checkout, after the [quick start](../README.md#quick-start) has written `platfor
 <!-- use-cases:begin install -->
 ```bash
 # SAP exception handling
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.0
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
 ```
 <!-- use-cases:end -->
 
@@ -106,7 +106,7 @@ To manage a sample after that:
 | Task | Command |
 |---|---|
 | List the use cases in this checkout | `./scripts/deploy.sh usecase list` |
-| Move to a newer release | `./scripts/deploy.sh usecase add <repository> --ref <release> --replace`, then `design`, `build` and `verify` again |
+| Move to a newer release | Read the use case's CHANGELOG upgrade notes first: a release can move a setting out of `platform.yaml`, which `--replace` does not change. Then `./scripts/deploy.sh usecase add <repository> --ref <release> --replace`, and `design`, `build` and `verify` again |
 | Turn it off in a deployment | [Use case removal](../docs/USE_CASE_REMOVAL.md): destroy its stacks first, then take it out of `platform.yaml` |
 | Delete it from this checkout | `./scripts/deploy.sh usecase remove <name>`, once `platform.yaml` no longer lists it |
 
