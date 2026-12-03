@@ -25,7 +25,8 @@ def test_the_docs_name_only_tools_the_sap_layer_offers():
     unknown = {
         f"{page}: {tool}"
         for page in pages
-        if not page.startswith("internal/")
+        # A removed use case is still in the index (the without-use-cases CI job).
+        if not page.startswith("internal/") and (REPO / page).exists()
         for tool in TOOL.findall((REPO / page).read_text())
         if tool not in names.SAP_TOOLS and tool != "odata_delete"
     }

@@ -23,6 +23,8 @@ LAYER = REPO / "layers" / "sap"
 sys.path.insert(0, str(LAYER / "lib"))
 sys.path.insert(0, str(LAYER))
 
+from datetime import UTC
+
 import sap_check
 from sap_check import decide as check_decide
 from sap_layer import access, names
@@ -1802,12 +1804,12 @@ def test_verify_reads_the_newest_certificate_banner():
 def test_verify_reads_the_banner_the_versions_build_logged():
     # AgentCore logs the banner from the start it runs while building the version,
     # minutes before lastUpdatedAt; reading only after it found none, ever.
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     spec = importlib.util.spec_from_file_location("sap_verify", LAYER / "verify.py")
     verify = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(verify)
-    updated = datetime(2026, 12, 2, 19, 23, 18, tzinfo=timezone.utc)
+    updated = datetime(2026, 12, 2, 19, 23, 18, tzinfo=UTC)
     at = lambda m: int(updated.timestamp() * 1000) - m * 60_000
     events = [
         {"timestamp": at(2), "message": "||    Session Verify: True    ||"},

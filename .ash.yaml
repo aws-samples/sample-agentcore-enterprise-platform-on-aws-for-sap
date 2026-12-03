@@ -31,6 +31,10 @@ global_settings:
     # Every entry below was classified from a full local run (ASH 3.2.2, --mode
     # local). Entries sharing a reason do so through a YAML anchor, but each is
     # still one finding in one file.
+    - rule_id: "GHSA-ghv9-86vm-4v8m"
+      path: "node_modules/cross-spawn/package.json"
+      reason: "cross-spawn 7.0.6 in sap_kit's console template lockfile (npm-audit reports it at this path). The advisory is command injection on Windows when spawning batch files; here it runs only on a developer's machine under eslint and the shadcn CLI, with the developer's own arguments, and is not in the console bundle. The fix, 7.1.x, is younger than the 7-day npm min-release-age; bump it then."
+      expiration: "2026-12-08"
     - rule_id: "B108"
       path: "tests/test_usecase_scaffold.py"
       reason: "\"/tmp\" is only the fallback value of HOME in a scrubbed subprocess environment; the test creates no file there."
