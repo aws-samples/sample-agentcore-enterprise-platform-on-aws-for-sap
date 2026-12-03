@@ -1,5 +1,5 @@
 # Claude Agent SDK dependencies
-claude-agent-sdk==0.2.187
+claude-agent-sdk==0.2.189
 mcp==1.30.0
 bedrock-agentcore
 bedrock-agentcore-starter-toolkit
