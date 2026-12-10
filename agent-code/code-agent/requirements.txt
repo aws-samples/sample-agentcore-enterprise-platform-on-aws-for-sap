@@ -1,2 +1,2 @@
-strands-agents[a2a]>=1.65.0
-bedrock-agentcore>=1.27.0
+strands-agents[a2a]>=1.69.0
+bedrock-agentcore>=1.30.0
