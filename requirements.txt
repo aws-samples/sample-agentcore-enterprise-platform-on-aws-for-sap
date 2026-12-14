@@ -5,8 +5,8 @@ constructs>=10.8.1,<11.0.0
 pyyaml>=6.0.4
 
 # Test/utility script dependencies (scripts/test_*.py, tests/)
-boto3>=1.44.9
-botocore>=1.44.9
+boto3>=1.44.19
+botocore>=1.44.19
 requests>=2.34.2
 colorama>=0.4.6
 pytest>=9.2.0
