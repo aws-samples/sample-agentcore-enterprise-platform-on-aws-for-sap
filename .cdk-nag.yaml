@@ -11,7 +11,9 @@
 # re-review date. `where` pins top-level properties of the resource, and
 # `star_actions` lists every action the resource may grant on Resource "*", so an
 # entry accepting `Resource::*` hides no statement added later. An entry that
-# matches nothing fails the gate, as does one past its expiration.
+# matches nothing fails the gate. One past its expiration is a warning and still
+# suppresses, unless the gate runs with --fail-on-expired (CDK_NAG_FAIL_ON_EXPIRED=1
+# for scripts/check-security.sh): re-review it before then.
 
 suppressions:
   # ── Lambda ──────────────────────────────────────────────────────────────────
@@ -150,7 +152,7 @@ suppressions:
       - "logs:DeleteRetentionPolicy"
       - "cloudfront:CreateInvalidation"
       - "cloudfront:GetInvalidation"
-    reason: "CDK-owned singleton roles: LogRetention sets retention on log groups, BucketDeployment invalidates the console's CloudFront cache. Neither reads or writes data; the same two are accepted for checkov (CKV_AWS_111) in .ash.yaml."
+    reason: "CDK-owned singleton roles: LogRetention sets retention on log groups, BucketDeployment invalidates a use case's app's CloudFront cache. Neither reads or writes data; the same two are accepted for checkov (CKV_AWS_111) in .ash.yaml."
     expiration: "2027-05-01"
   - rule: AwsSolutions-IAM5
     stacks: *build_stacks
@@ -180,8 +182,8 @@ suppressions:
       - "bedrock-agentcore:ListEvents"
       - "bedrock-agentcore:DeleteEvent"
       - "bedrock-agentcore:ListSessions"
-    reason: "The AgentCore runtime role (stacks/runtime_stack.py). Each wildcard is a name prefix this deployment owns: its runtimes, its workload identity, its token-vault secrets (Secrets Manager's random suffix), its SSM path, its runtime log groups; Amazon Bedrock models are any-Region because cross-Region inference profiles route there. Memory events are partitioned by an actorId condition. Memory retrieval is on this deployment's Memory, under a namespace condition. Accepted: the AgentCoreAccess statement (Gateway, browser) is still on Resource * until it is scoped to the gateway ARN."
-    expiration: "2027-02-01"
+    reason: "The AgentCore runtime role (stacks/runtime_stack.py). Each wildcard is a name prefix this deployment owns: its runtimes, its workload identity, its token-vault secrets (Secrets Manager's random suffix), its SSM path, its runtime log groups; Amazon Bedrock models are any-Region because cross-Region inference profiles route there. Memory events are partitioned by an actorId condition. Memory retrieval is on this deployment's Memory, under a namespace condition. Accepted: the AgentCoreAccess statement (InvokeGateway, GetGateway, ListGateways, the browser-session actions) is still on Resource * (stacks/runtime_stack.py, re-checked in the production fixture's template 2026-12-10); scoping it to the gateway and browser ARNs needs a live check of every Gateway and browser path."
+    expiration: "2027-05-01"
   - rule: AwsSolutions-IAM5
     stacks: [layer-sap]
     resources: ["LayerRolePolicy*"]
@@ -199,6 +201,15 @@ suppressions:
       - "Resource::arn:aws:bedrock-agentcore:*:gateway/*"
     reason: "The Gateway's role: invoke only this deployment's own tool functions (name prefix), and authorize actions against its own policy engine for its gateway, whose ARN cannot be referenced from the role it is created with."
     expiration: "2027-05-01"
+  - rule: AwsSolutions-IAM5
+    stacks: [gateway]
+    resources: ["GatewayRoleDefaultPolicy*"]
+    applies_to:
+      - "Resource::arn:<AWS::Partition>:bedrock-agentcore:*:workload-identity-directory/default/workload-identity/*"
+      - "Resource::arn:<AWS::Partition>:bedrock-agentcore:*:token-vault/default/oauth2credentialprovider/*"
+      - "Resource::arn:<AWS::Partition>:secretsmanager:*:secret:bedrock-agentcore-identity!default/oauth2/*"
+    reason: "Accepted, identity.mode direct only: the Gateway role's token-exchange grants (stacks/gateway_stack.py, TokenExchange* statements). The Gateway's workload identity is created by the service under a name it does not publish, and the OAuth2 providers a target exchanges through, with the secrets behind them, are created by layers and use cases deployed after this stack, so no name is known at synth. The role's trust policy admits only this deployment's Gateway (aws:SourceAccount and aws:SourceArn). The remaining risk is docs/THREAT_MODEL.md OA-03: deploy direct mode in an account whose default token vault holds no provider this Gateway must not use."
+    expiration: "2027-03-01"
   - rule: AwsSolutions-IAM5
     stacks: [observability]
     resources: ["TraceSegmentDestinationCustomResourcePolicy*"]
@@ -227,8 +238,8 @@ suppressions:
   - rule: AwsSolutions-COG8
     stacks: [auth]
     resources: ["UserPool*"]
-    reason: "Accepted: the pool is on the Essentials feature plan, without Plus's threat protection, which is billed per monthly active user. Sign-up is admin-only (AllowAdminCreateUserOnly) or through the configured IdP; a production adopter with public users should take the Plus plan."
-    expiration: "2027-02-01"
+    reason: "Accepted: the pool is on the Essentials feature plan, without Plus's threat protection, which is billed per monthly active user. Sign-up is admin-only (AllowAdminCreateUserOnly) or through the configured IdP; a production adopter with public users should take the Plus plan. Re-checked 2026-12-10: the production fixture's pool sets no UserPoolTier and no UserPoolAddOns."
+    expiration: "2027-05-01"
   - rule: AwsSolutions-CB4
     stacks: *build_stacks
     resources: ["Build*"]

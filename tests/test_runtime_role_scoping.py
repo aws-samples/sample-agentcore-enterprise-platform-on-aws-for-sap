@@ -12,25 +12,22 @@ role's inline policy. Two statements were unscoped:
     infra_utils/agentcore_role.py (which calls itself the reference policy)
     scoped the same actions to the project path.
 
-Parsed from source rather than synthesized: the CI test job has no aws-cdk-lib,
-and this is the cheapest thing that fails if someone re-widens them.
-
-The workload-identity checks (Bug H8) are synth tests instead: the scoped ARNs
-are built with format_arn, which source parsing cannot evaluate. They skip when
-aws-cdk-lib is not installed.
+Every check reads a synthesized template, so it fails on the grant itself.
 """
 
-import ast
 import json
 import sys
 from pathlib import Path
 
+import aws_cdk as cdk
 import pytest
+from app_synth import synth_app
+from aws_cdk.assertions import Template
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-RUNTIME_STACK = REPO / "stacks" / "runtime_stack.py"
+from stacks.runtime_stack import RuntimeStack
 
 # Actions that read data and DO support resource-level permissions, so a "*"
 # here is a real finding rather than an AWS limitation.
@@ -76,110 +73,137 @@ WORKLOAD_IDENTITY_ACTIONS = (
 )
 
 
-def _policy_statements() -> list[dict]:
-    """Every iam.PolicyStatement(...) in runtime_stack.py as {actions, resources}."""
-    tree = ast.parse(RUNTIME_STACK.read_text())
-    found = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = getattr(func, "attr", None)
-        if name != "PolicyStatement":
-            continue
-        entry = {"sid": None, "actions": [], "resources": [], "effect": "ALLOW"}
-        for kw in node.keywords:
-            if kw.arg in ("actions", "resources") and isinstance(kw.value, ast.List):
-                entry[kw.arg] = [
-                    el.value for el in kw.value.elts if isinstance(el, ast.Constant)
-                ]
-            elif kw.arg == "sid" and isinstance(kw.value, ast.Constant):
-                entry["sid"] = kw.value.value
-            elif kw.arg == "effect" and isinstance(kw.value, ast.Attribute):
-                entry["effect"] = kw.value.attr  # iam.Effect.DENY → "DENY"
-        found.append(entry)
-    return found
+def _synth(component: str = "orchestrator", **kw) -> dict:
+    """The resources of one synthesized RuntimeStack."""
+    stack = RuntimeStack(
+        cdk.App(),
+        "RuntimeScopingTest",
+        project_name="proj",
+        environment="dev",
+        component_name=component,
+        source_dir="infra_utils",
+        env=cdk.Environment(account="111122223333", region="us-east-1"),
+        **kw,
+    )
+    return Template.from_stack(stack).to_json()["Resources"]
 
 
-def test_source_is_parseable_and_has_statements():
-    statements = _policy_statements()
-    assert len(statements) >= 6, f"expected the runtime role policies, got {statements}"
+def _statements(resources: dict, *, role_only: bool = False) -> list[dict]:
+    """The stack's IAM policy statements; with role_only, the runtime role's."""
+    (runtime,) = [
+        r for r in resources.values() if r["Type"] == "AWS::BedrockAgentCore::Runtime"
+    ]
+    role = {"Ref": runtime["Properties"]["RoleArn"]["Fn::GetAtt"][0]}
+    return [
+        s
+        for r in resources.values()
+        if r["Type"] == "AWS::IAM::Policy"
+        and (not role_only or role in r["Properties"]["Roles"])
+        for s in r["Properties"]["PolicyDocument"]["Statement"]
+    ]
 
 
-def test_readable_data_actions_are_never_on_star():
+@pytest.fixture(scope="module")
+def orchestrator() -> dict:
+    return _synth()
+
+
+@pytest.fixture(scope="module")
+def synth_statements(orchestrator) -> list[dict]:
+    """Every statement of the synthesized runtime stack's IAM policies."""
+    return _statements(orchestrator)
+
+
+@pytest.fixture(scope="module")
+def every_grant() -> list[dict]:
+    """The runtime role's statements with every optional grant turned on: token-vault
+    providers, the baseline guardrail, the Memory key, and the A2A SDK identity."""
+    statements = []
+    for runtime_type in ("orchestrator", "a2a_agent"):
+        statements += _statements(
+            _synth(
+                runtime_type=runtime_type,
+                credential_provider_names=["provider-a"],
+                require_guardrails=True,
+                memory_kms_key_arn="arn:aws:kms:us-east-1:111122223333:key/k",
+            ),
+            role_only=True,
+        )
+    sids = {s.get("Sid") for s in statements}
+    assert {
+        "AgentCoreTokenVaultOwnProviders",
+        "DenyUngovernedInference",
+        "AgentCoreMemoryKey",
+        "AgentCoreSdkLocalIdentity",
+    } <= sids, sids
+    return statements
+
+
+def test_readable_data_actions_are_never_on_star(every_grant):
     offenders = []
-    for statement in _policy_statements():
+    for statement in every_grant:
         # A Deny on "*" is the point, not a scoping miss — a deny that does not
         # cover everything is a bypass (DenyUngovernedInference).
-        if statement["effect"] == "DENY":
+        if statement["Effect"] == "Deny":
             continue
-        if "*" not in statement["resources"]:
+        if "*" not in _as_list(statement["Resource"]):
             continue
-        for action in statement["actions"]:
+        for action in _as_list(statement["Action"]):
             if action in MUST_BE_SCOPED:
-                offenders.append(f"{statement['sid']}: {action}")
+                offenders.append(f"{statement.get('Sid')}: {action}")
     assert not offenders, (
         "these actions support resource-level permissions and must not use "
         f'resources=["*"]: {offenders}'
     )
 
 
-def test_every_remaining_wildcard_is_a_known_aws_limitation():
+def test_every_remaining_wildcard_is_a_known_aws_limitation(every_grant):
     """A new unscoped statement should fail here rather than ship quietly."""
     unexplained = []
-    for statement in _policy_statements():
+    for statement in every_grant:
         # Deny statements are exempt for the same reason as above: a Deny must
         # cover everything to enforce anything.
-        if statement["effect"] == "DENY":
+        if statement["Effect"] == "Deny":
             continue
-        if "*" not in statement["resources"]:
+        if "*" not in _as_list(statement["Resource"]):
             continue
-        for action in statement["actions"]:
+        for action in _as_list(statement["Action"]):
             if action not in WILDCARD_ALLOWED:
-                unexplained.append(f"{statement['sid']}: {action}")
+                unexplained.append(f"{statement.get('Sid')}: {action}")
     assert not unexplained, (
         "wildcard resource on actions that are not documented as requiring it: "
         f"{unexplained}. Scope them, or add them to WILDCARD_ALLOWED with a reason."
     )
 
 
-def test_ecr_pull_is_scoped_to_the_repository_arn():
-    """The repo ARN is a variable, so assert on intent, not on parsed literals.
-
-    _policy_statements() only collects constants, so a variable resource shows up
-    as an empty list. Checking for that emptiness would pass for the wrong reason
-    — it has to be paired with 'the source actually references ecr_repo_arn'.
-    """
-    for statement in _policy_statements():
-        if "ecr:BatchGetImage" not in statement["actions"]:
-            continue
-        assert "*" not in statement["resources"], "ECR pull is unscoped"
-        source = RUNTIME_STACK.read_text()
-        assert "resources=[ecr_repo_arn]" in source, (
-            "ECR pull must use the repository ARN passed into the function"
-        )
-        return
-    raise AssertionError("no ECR pull statement found")
+def test_ecr_pull_is_scoped_to_the_repository_arn(orchestrator):
+    (repo,) = [
+        lid for lid, r in orchestrator.items() if r["Type"] == "AWS::ECR::Repository"
+    ]
+    (pull,) = [
+        s
+        for s in _statements(orchestrator, role_only=True)
+        if "ecr:BatchGetImage" in _as_list(s["Action"])
+    ]
+    assert pull["Resource"] == {"Fn::GetAtt": [repo, "Arn"]}
 
 
-def test_code_interpreter_session_actions_are_complete_and_scoped():
+def test_code_interpreter_session_actions_are_complete_and_scoped(synth_statements):
     """The shipped clients start, invoke, and optionally stop one system tool."""
-    statements = {statement["sid"]: statement for statement in _policy_statements()}
+    statements = {s.get("Sid"): s for s in synth_statements}
     code_interpreter = statements["AgentCoreCodeInterpreter"]
-    assert code_interpreter["actions"] == [
+    assert code_interpreter["Action"] == [
         "bedrock-agentcore:StartCodeInterpreterSession",
         "bedrock-agentcore:InvokeCodeInterpreter",
         "bedrock-agentcore:StopCodeInterpreterSession",
     ]
-    assert "*" not in code_interpreter["resources"]
+    assert _render(code_interpreter["Resource"]) == (
+        "arn:${AWS::Partition}:bedrock-agentcore:us-east-1:aws:"
+        "code-interpreter/aws.codeinterpreter.v1"
+    )
 
-    broad_actions = statements["AgentCoreAccess"]["actions"]
+    broad_actions = _as_list(statements["AgentCoreAccess"]["Action"])
     assert not any("CodeInterpreter" in action for action in broad_actions)
-
-    source = RUNTIME_STACK.read_text()
-    assert 'account="aws"' in source
-    assert 'resource="code-interpreter"' in source
-    assert 'resource_name="aws.codeinterpreter.v1"' in source
 
 
 RT_NAME = "proj_dev_orchestrator"
@@ -200,30 +224,6 @@ def _render(value) -> str:
         ref = value["Ref"]
         return f"${{{ref}}}"
     return json.dumps(value, sort_keys=True)
-
-
-@pytest.fixture(scope="module")
-def synth_statements() -> list[dict]:
-    """Every statement of the synthesized runtime stack's IAM policies."""
-    cdk = pytest.importorskip("aws_cdk")
-    assertions = pytest.importorskip("aws_cdk.assertions")
-    from stacks.runtime_stack import RuntimeStack
-
-    app = cdk.App()
-    stack = RuntimeStack(
-        app,
-        "RuntimeScopingTest",
-        project_name="proj",
-        environment="dev",
-        component_name="orchestrator",
-        source_dir="infra_utils",
-        env=cdk.Environment(account="111122223333", region="us-east-1"),
-    )
-    template = assertions.Template.from_stack(stack)
-    statements = []
-    for resource in template.find_resources("AWS::IAM::Policy").values():
-        statements += resource["Properties"]["PolicyDocument"]["Statement"]
-    return statements
 
 
 def test_synth_runtime_role_cannot_mint_tokens_for_arbitrary_users(
@@ -273,9 +273,9 @@ def test_synth_workload_identity_statement_is_scoped_to_own_identity(
     assert not any(a in WORKLOAD_IDENTITY_ACTIONS for a in broad)
 
 
-def test_ssm_reads_are_scoped_to_the_project_path():
-    source = RUNTIME_STACK.read_text()
-    assert "arn:{partition}:ssm:*:*:parameter/{project_name}/*" in source, (
+def test_ssm_reads_are_scoped_to_the_project_path(synth_statements):
+    (ssm,) = [s for s in synth_statements if s.get("Sid") == "SSMAccess"]
+    assert ssm["Resource"] == "arn:aws:ssm:*:*:parameter/proj/*", (
         "SSM reads must be scoped to this project's parameter path"
     )
 
@@ -363,11 +363,31 @@ def test_a_runtime_that_declares_no_provider_gets_no_token(tmp_path):
 
 
 def test_the_platforms_runtimes_declare_what_they_use():
-    source = (REPO / "app.py").read_text()
     # Orchestrator: the Gateway M2M provider plus any configured 3LO providers;
     # research-agent: the Gateway provider (web search); code-agent: none.
-    assert "*identity_stack.user_provider_names," in source
-    assert source.count("credential_provider_names=") == 2
+    result, out = synth_app(
+        REPO / "no-such-platform.yaml",
+        env={"GOOGLE_CLIENT_ID": "id", "GOOGLE_CLIENT_SECRET_NAME": "google"},
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    providers = {}
+    for path in out.glob("*-runtime-*.template.json"):
+        resources = json.loads(path.read_text())["Resources"]
+        secrets = [
+            _render(r)
+            for s in _statements(resources, role_only=True)
+            if s.get("Sid") == "AgentCoreIdentityTokenVaultSecrets"
+            for r in _as_list(s["Resource"])
+        ]
+        component = path.name.removesuffix(".template.json").split("-runtime-")[1]
+        providers[component] = {
+            r.rsplit("/oauth2/agentcore-workshop-dev-", 1)[1] for r in secrets
+        }
+    assert providers == {
+        "orchestrator": {"gateway-m2m-*", "google-oauth-*"},
+        "research-agent": {"gateway-m2m-*"},
+        "code-agent": set(),
+    }
 
 
 def test_a_runtime_may_invoke_only_this_deployments_runtimes(tmp_path):
@@ -490,26 +510,7 @@ def test_a_memory_actor_prefix_outside_the_reserved_shape_is_refused(tmp_path):
 
 
 def _synth_statements_for(runtime_type: str, component: str) -> list[dict]:
-    cdk = pytest.importorskip("aws_cdk")
-    assertions = pytest.importorskip("aws_cdk.assertions")
-    from stacks.runtime_stack import RuntimeStack
-
-    app = cdk.App()
-    stack = RuntimeStack(
-        app,
-        f"RuntimeScoping{component.title().replace('-', '')}",
-        project_name="proj",
-        environment="dev",
-        component_name=component,
-        source_dir="infra_utils",
-        runtime_type=runtime_type,
-        env=cdk.Environment(account="111122223333", region="us-east-1"),
-    )
-    template = assertions.Template.from_stack(stack)
-    statements = []
-    for resource in template.find_resources("AWS::IAM::Policy").values():
-        statements += resource["Properties"]["PolicyDocument"]["Statement"]
-    return statements
+    return _statements(_synth(component, runtime_type=runtime_type))
 
 
 def test_a2a_runtime_may_mint_tokens_only_for_sdk_local_identities():

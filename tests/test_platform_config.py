@@ -28,8 +28,9 @@ PRESETS = sorted((REPO / "presets").glob("*.yaml"))
 
 
 def test_presets_exist():
+    # The ones the docs and `deploy.sh design --profile` name; more may be added.
     names = {p.stem for p in PRESETS}
-    assert names == {
+    assert names >= {
         "distributed",
         "federated",
         "greenfield",
@@ -570,8 +571,8 @@ def test_app_gates_stacks_by_federated_role():
 
 
 # ── resolve_region: every tool reports on the region the deploy used ──
-# Precedence mirrors deploy.sh: env > platform.yaml > workshop.env > profile
-# > us-east-1. The verification tools and monitor.py used to default straight
+# Precedence mirrors deploy.sh: platform.yaml's region > env > workshop.env >
+# profile > us-east-1. The verification tools and monitor.py used to default straight
 # to us-east-1 (usability review, finding 7).
 
 
@@ -585,10 +586,14 @@ def region_sandbox(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_resolve_region_env_wins(region_sandbox, monkeypatch):
+def test_resolve_region_manifest_beats_env_and_env_beats_the_rest(
+    region_sandbox, monkeypatch
+):
     (region_sandbox / "platform.yaml").write_text("region: eu-west-1\n")
     (region_sandbox / "workshop.env").write_text("AWS_REGION=ap-southeast-1\n")
     monkeypatch.setenv("AWS_REGION", "us-west-2")
+    assert resolve_region(root=region_sandbox) == "eu-west-1"
+    (region_sandbox / "platform.yaml").write_text("project: demo\n")
     assert resolve_region(root=region_sandbox) == "us-west-2"
 
 
@@ -704,14 +709,35 @@ def test_exported_org_id_does_not_replace_a_real_manifest_value_at_load():
     assert sec.org_id == "o-realorg00001"
 
 
-def test_an_exported_region_may_not_contradict_the_manifests():
+def test_the_manifests_region_wins_over_an_exported_one():
+    from infra_utils.platform_config import region_override_warning
+
     config = PlatformConfig.model_validate({"region": "eu-central-1"})
-    with pytest.raises(ValueError, match="AWS_REGION=us-east-1 is exported"):
-        apply_environment_overrides(config, {"AWS_REGION": "us-east-1"})
+    assert apply_environment_overrides(config, {"AWS_REGION": "us-east-1"}).region == (
+        "eu-central-1"
+    )
+    assert "Using eu-central-1" in region_override_warning(
+        config, {"AWS_REGION": "us-east-1"}
+    )
     # The same Region, or a manifest that names none, is not a contradiction.
-    assert apply_environment_overrides(
-        config, {"AWS_REGION": "eu-central-1"}
-    ).region == ("eu-central-1")
+    assert region_override_warning(config, {"AWS_REGION": "eu-central-1"}) is None
     assert apply_environment_overrides(
         PlatformConfig(), {"AWS_REGION": "eu-west-1"}
     ).region == ("eu-west-1")
+
+
+def test_export_names_the_manifests_region_for_deploy_sh():
+    pinned = _cli(
+        "region: eu-central-1\n",
+        "--export",
+        "--effective-env",
+        env={"AWS_REGION": "us-east-1"},
+    )
+    assert pinned.returncode == 0, pinned.stderr
+    assert "AWS_REGION=eu-central-1" in pinned.stdout.splitlines()
+    assert "PLATFORM_REGION=eu-central-1" in pinned.stdout.splitlines()
+    assert "WARNING" not in pinned.stdout + pinned.stderr  # machine-read
+    unpinned = _cli("project: demo\n", "--export", env={"AWS_REGION": "us-east-1"})
+    assert not any(
+        ln.startswith("PLATFORM_REGION=") for ln in unpinned.stdout.splitlines()
+    )

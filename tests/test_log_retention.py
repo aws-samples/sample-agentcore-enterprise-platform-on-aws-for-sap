@@ -14,13 +14,13 @@ from pathlib import Path
 
 import aws_cdk as cdk
 import pytest
+from app_synth import synth_app
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import custom_resources as cr
 
 from infra_utils.log_retention import MANAGED_LOG_GROUP_FLAG, LambdaLogRetention
-from tests.app_synth import synth_app
 
 REPO = Path(__file__).resolve().parents[1]
 

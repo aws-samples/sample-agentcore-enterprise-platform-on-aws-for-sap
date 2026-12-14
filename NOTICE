@@ -29,6 +29,7 @@ Apache License 2.0
 The following components are licensed under the Apache License, Version 2.0.
 You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
 
+  - @sap-kit/app — Copyright Amazon.com, Inc. or its affiliates
   - aws-cdk-lib — Copyright Amazon.com, Inc. or its affiliates
   - aws-opentelemetry-distro — Copyright Amazon.com, Inc. or its affiliates
   - bedrock-agentcore — Copyright Amazon.com, Inc. or its affiliates
@@ -70,6 +71,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+  - ag-ui-a2ui-toolkit — Copyright Ran Shem Tov
   - ag-ui-protocol — Copyright Markus Ecker
   - ag-ui-strands — Copyright AG-UI Contributors
   - claude-agent-sdk — Copyright Anthropic, PBC
@@ -95,7 +97,7 @@ SOFTWARE.
   - @tanstack/react-query — Copyright Tanner Linsley
   - cmdk — Copyright Paco Coursey
   - cn — Copyright shadcn
-  - shadcn/ui, the component source in the console's src/components/ui — Copyright shadcn
+  - shadcn/ui, the component source in sap_kit/app-kit/ui — Copyright shadcn
   - react — Copyright Meta Platforms, Inc. and affiliates
   - react-dom — Copyright Meta Platforms, Inc. and affiliates
   - react-markdown — Copyright Espen Hovlandsdal

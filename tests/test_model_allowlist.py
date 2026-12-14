@@ -17,8 +17,7 @@ failure mode that would otherwise surface only in a live account:
   - The shipped DEFAULT_MODEL_IDs must pass the allow-list validation, so a
     user CAN allow-list the defaults instead of being forced off them.
 
-Pure Python, parsed from source where CDK would be needed — the CI test job
-has no aws-cdk-lib.
+The IAM side reads the synthesized runtime role.
 """
 
 import re
@@ -36,7 +35,6 @@ from infra_utils.platform_config import (
     allowed_model_resources,
 )
 
-RUNTIME_STACK = REPO / "stacks" / "runtime_stack.py"
 SONNET = "us.anthropic.claude-sonnet-4-6"
 OPUS = "us.anthropic.claude-opus-4-6-v1"
 
@@ -68,6 +66,34 @@ def test_empty_allowlist_keeps_todays_behavior():
 def test_placeholder_and_garbage_entries_are_rejected(bad):
     with pytest.raises(ValidationError, match="not a Bedrock model id"):
         AgentsConfig(model_id=bad, allowed_models=[bad])
+
+
+APP_PROFILE = (
+    "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/a1b2c3d4e5f6"
+)
+PROVISIONED = "arn:aws:bedrock:us-east-1:111111111111:provisioned-model/abcdef123456"
+
+
+def test_bedrock_arns_are_allowed_and_granted_as_written():
+    config = AgentsConfig(
+        model_id=APP_PROFILE, allowed_models=[APP_PROFILE, PROVISIONED, SONNET]
+    )
+    assert config.allowed_models[:2] == [APP_PROFILE, PROVISIONED]
+    resources = allowed_model_resources(config.allowed_models)
+    assert resources[:2] == [APP_PROFILE, PROVISIONED]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "arn:aws:s3:::bucket/key",
+        "arn:aws:bedrock:us-east-1:111111111111:agent/ABC",
+        "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/*",
+    ],
+)
+def test_other_arns_are_rejected(bad):
+    with pytest.raises(ValidationError, match="not a Bedrock model id"):
+        AgentsConfig(model_id=SONNET, allowed_models=[SONNET, bad])
 
 
 # ── ARN derivation ──
@@ -144,21 +170,30 @@ def test_global_and_geo_mixed_dedupe_shared_foundation_model():
     assert f"arn:aws:bedrock:*:*:inference-profile/{SONNET}" in resources
 
 
-# ── IAM drift (intent, not synthesis — same approach as
-#    test_runtime_role_scoping.test_ecr_pull_is_scoped_to_the_repository_arn) ──
+# ── IAM: the runtime role's Bedrock grant ──
+
+
+def _bedrock_resources(**kw) -> list[str]:
+    from test_runtime_role_scoping import _statements, _synth
+
+    (statement,) = [
+        s
+        for s in _statements(_synth(**kw), role_only=True)
+        if s.get("Sid") == "BedrockModels"
+    ]
+    return statement["Resource"]
 
 
 def test_bedrock_statement_is_scoped_by_the_allowlist_with_wildcard_fallback():
-    source = RUNTIME_STACK.read_text()
-    assert "allowed_model_resources(allowed_models, partition)" in source, (
-        "the BedrockModels statement must derive its resources from the allow-list"
+    assert _bedrock_resources(allowed_models=[SONNET]) == allowed_model_resources(
+        [SONNET], "aws"
     )
-    # The fallback (empty allow-list) must stay the historical wildcards so
-    # existing deployments synthesize byte-identical templates.
-    # The fallback ARNs use the stack partition (aws, aws-cn, ...).
-    assert 'f"arn:{partition}:bedrock:*::foundation-model/*"' in source
-    assert 'f"arn:{partition}:bedrock:*:*:inference-profile/*"' in source
-    assert "from infra_utils.platform_config import allowed_model_resources" in source
+    # The fallback (empty allow-list) stays the historical wildcards, so existing
+    # deployments synthesize byte-identical templates.
+    assert _bedrock_resources() == [
+        "arn:aws:bedrock:*::foundation-model/*",
+        "arn:aws:bedrock:*:*:inference-profile/*",
+    ]
 
 
 # ── Defaults stay allow-listable ──
@@ -200,8 +235,7 @@ def test_security_preset_pins_the_allowlist():
     from infra_utils.platform_config import load_platform_config
 
     config = load_platform_config(REPO / "presets" / "security-focused.yaml")
-    # Still a pinned list: plus the Haiku tier the shipped packs run their routine cases on.
-    assert config.agents.allowed_models == [SONNET, "us.anthropic.claude-haiku-5-5"]
+    assert config.agents.allowed_models == [SONNET]
     assert config.agents.model_id == SONNET
 
 

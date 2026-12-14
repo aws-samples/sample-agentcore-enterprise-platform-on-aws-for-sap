@@ -90,8 +90,8 @@ _USE_CASE_ACTOR_STUBS = (
     f"{ACTOR_NAMESPACE}uc",
 )
 
-# Untracked files a lane or a test run leaves behind; in an asset they change
-# its hash, so the next deploy republishes it with no source change.
+# Untracked files a local checkout or a test run leaves behind; in an asset they
+# change its hash, so the next deploy republishes it with no source change.
 ASSET_EXCLUDE = [
     "__pycache__",
     "*.pyc",

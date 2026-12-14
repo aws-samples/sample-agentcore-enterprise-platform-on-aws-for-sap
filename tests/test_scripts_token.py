@@ -43,7 +43,9 @@ class FakeAwsClient:
         return {"Account": "111122223333"}
 
 
-def test_get_m2m_token_builds_url_and_basic_auth(monkeypatch):
+def test_get_m2m_token_builds_url_and_basic_auth(monkeypatch, tmp_path):
+    # No platform.yaml: a checkout's own would name its Region over the exported one.
+    monkeypatch.setenv("PLATFORM_CONFIG", str(tmp_path / "platform.yaml"))
     monkeypatch.setenv("PROJECT_NAME", "myproj")
     monkeypatch.setenv("ENVIRONMENT", "prod")
     monkeypatch.setenv("AWS_REGION", "eu-west-1")

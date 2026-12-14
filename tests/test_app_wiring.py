@@ -16,40 +16,42 @@ import pytest
 import yaml
 from app_synth import synth_app
 
+import infra_utils.platform_config as pc
 from infra_utils.platform_config import PlatformConfig
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT = REPO / "tests" / "fixtures" / "contract"
-HELLO_SAP = CONTRACT / "hello-sap.yaml"
+# The platform's own test use cases (tests/fixtures/platform/use-cases/), so these
+# hold with every shipped use case removed. tenant-a declares a Gateway client.
+USE_CASES = REPO / "tests" / "fixtures" / "platform" / "use-cases"
+TENANT = {"use_cases": {"tenant-a": {}}}
 
 
-def _resources(config: Path | str, stack_suffix: str, type_: str) -> list[dict]:
-    result, out = synth_app(config)
+def _resources(
+    config: Path | str, stack_suffix: str, type_: str, use_cases: Path | None = None
+) -> list[dict]:
+    result, out = synth_app(config, use_cases=use_cases)
     assert result.returncode == 0, result.stderr[-2000:]
     (path,) = out.glob(f"*-{stack_suffix}.template.json")
     resources = json.loads(path.read_text())["Resources"].values()
     return [r["Properties"] for r in resources if r["Type"] == type_]
 
 
-def _client_names(config) -> set[str]:
+def _client_names(config, use_cases: Path | None = None) -> set[str]:
+    """The Gateway's Cognito client names (a use case's own tests reuse this)."""
     return {
         p.get("ClientName", "")
-        for p in _resources(config, "gateway", "AWS::Cognito::UserPoolClient")
+        for p in _resources(
+            config, "gateway", "AWS::Cognito::UserPoolClient", use_cases
+        )
     }
 
 
-def without_use_cases(config: Path) -> str:
-    """The fixture with every use case turned off and nothing else changed."""
-    raw = yaml.safe_load(config.read_text())
-    raw.pop("use_cases")
-    return yaml.safe_dump(raw)
-
-
 def test_the_gateway_gets_clients_from_enabled_use_cases_only():
-    on = _client_names(HELLO_SAP)
-    off = _client_names(without_use_cases(HELLO_SAP))
-    assert any("hello-sap" in n for n in on)
-    assert not any("hello-sap" in n for n in off)
+    on = _client_names(yaml.safe_dump(TENANT), USE_CASES)
+    off = _client_names(yaml.safe_dump({}), USE_CASES)
+    assert any("tenant-a" in n for n in on)
+    assert not any("tenant-a" in n for n in off)
 
 
 def _sids(config) -> set[str]:
@@ -62,7 +64,7 @@ def _sids(config) -> set[str]:
 
 def test_the_gateway_may_exchange_tokens_in_direct_mode_only():
     assert "TokenExchangeVault" in _sids(CONTRACT / "direct.yaml")
-    assert "TokenExchangeVault" not in _sids(CONTRACT / "usecase.yaml")
+    assert "TokenExchangeVault" not in _sids(REPO / "no-such-platform.yaml")
 
 
 def test_the_auth_stack_gets_the_group_map_of_enabled_use_cases_only():
@@ -76,30 +78,34 @@ def test_the_auth_stack_gets_the_group_map_of_enabled_use_cases_only():
             "client_secret_name": "s",
             "group_claim": "groups",
             "group_map": {
-                "hello-platform": {"g1": ["hello-platform-readers"]},
-                "hello-sap": {"g2": ["hello-sap-x"]},
+                "tenant-a": {"g1": ["tenant-a-readers"]},
+                "needs-demo": {"g2": ["needs-demo-x"]},
             },
         },
-        "use_cases": {"hello-platform": {}},
+        **TENANT,
     }
     (trigger,) = [
         p
-        for p in _resources(yaml.safe_dump(config), "auth", "AWS::Lambda::Function")
+        for p in _resources(
+            yaml.safe_dump(config), "auth", "AWS::Lambda::Function", USE_CASES
+        )
         if "GROUP_MAP" in p.get("Environment", {}).get("Variables", {})
     ]
     assert json.loads(trigger["Environment"]["Variables"]["GROUP_MAP"]) == {
-        "g1": ["hello-platform-readers"]
+        "g1": ["tenant-a-readers"]
     }
 
 
-def test_pattern_none_deploys_a_use_case_without_the_sample_orchestrator():
-    config = yaml.safe_load(HELLO_SAP.read_text())
-    config["agents"] = {"pattern": "none"}
-    result, out = synth_app(yaml.safe_dump(config))
+def test_pattern_none_deploys_a_use_case_without_the_sample_orchestrator(monkeypatch):
+    config = {**TENANT, "agents": {"pattern": "none"}}
+    result, out = synth_app(yaml.safe_dump(config), use_cases=USE_CASES)
     assert result.returncode == 0, result.stderr[-2000:]
     built = {t.name.removesuffix(".template.json") for t in out.glob("*.template.json")}
+    monkeypatch.setattr(
+        pc, "discover_use_cases", lambda: pc._discover(USE_CASES, pc.UseCaseManifest)
+    )
     assert built == set(PlatformConfig.model_validate(config).expected_stacks())
-    assert "agentcore-workshop-dev-uc-hello-sap" in built
+    assert "agentcore-workshop-dev-uc-tenant-a" in built
     assert not any(name.endswith("-runtime-orchestrator") for name in built)
 
 

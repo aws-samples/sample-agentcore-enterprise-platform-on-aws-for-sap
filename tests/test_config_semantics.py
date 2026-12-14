@@ -3,6 +3,8 @@
 import tempfile
 from pathlib import Path
 
+from app_synth import synth_app
+
 from infra_utils import platform_config
 from infra_utils.platform_config import (
     CEDAR_PERMIT_CONTROL,
@@ -168,7 +170,15 @@ def test_known_tools_come_from_tool_specs():
     assert "sample-tool" in known_gateway_tools()
 
 
-def test_app_py_runs_the_checks():
-    src = (REPO / "app.py").read_text()
-    assert "gateway_tool_errors(" in src
-    assert "cedar_findings(" in src
+def test_app_py_refuses_an_unknown_gateway_tool():
+    result, _ = synth_app("gateway:\n  tools: [no-such-tool]\n")
+    assert result.returncode != 0
+    assert "unknown tool name(s) no-such-tool" in result.stderr
+
+
+def test_app_py_refuses_cedar_enforce_without_the_engine():
+    result, _ = synth_app(
+        "security:\n  cedar:\n    enabled: false\n    mode: ENFORCE\n"
+    )
+    assert result.returncode != 0
+    assert "ENFORCE requires security.cedar.enabled: true" in result.stderr

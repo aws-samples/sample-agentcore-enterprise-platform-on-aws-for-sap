@@ -3,21 +3,25 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Use-case scaffolding and operations: `deploy.sh usecase new|add|remove|list|run`.
+"""Use-case scaffolding and operations: `deploy.sh usecase new|add|enable|remove|list|run`.
 
     usecase.py new <name> [--owner X] [--summary "..."] [--requires a,b]
                           [--template DIR] [--with PART]... [--manifest platform.yaml]
                           [--dry-run]
     usecase.py add <git-url|path> [--ref REF] [--replace]
-    usecase.py remove <name>
+    usecase.py enable <name>
+    usecase.py remove <name> [--yes] [--force]
     usecase.py list
     usecase.py run <name> <verb> [args...]
     usecase.py run --layer <name> <verb> [args...]
 
 `new` copies use-cases/_template/ (or --template) to use-cases/<name>/ with the {{tokens}}
-filled in (in file names too). A template may offer optional parts: `--with console`
-adds its `+console/` folder, and keeps the lines between `{{#console}}` and
-`{{/console}}` (those between `{{^console}}` and `{{/console}}` without it). Then it names the use case in platform.yaml's `use_cases:` block so the
+filled in (in file names too). A template may offer optional parts: `--with app`
+adds its `+app/` folder, and keeps the lines between `{{#app}}` and
+`{{/app}}` (those between `{{^app}}` and `{{/app}}` without it); `--with console`,
+the part's old name, still means `app`. A template's
+`parts.yaml` names what each part requires (`approvals: {requires: [app]}`); it is read,
+never copied. Two parts, or a part and the base, may not write one file. Then it names the use case in platform.yaml's `use_cases:` block so the
 next `deploy.sh build` deploys it and `deploy.sh verify` verifies it. The edit
 to platform.yaml is textual, not a YAML round-trip: the file carries comments
 worth keeping, and PyYAML would drop every one of them.
@@ -25,15 +29,22 @@ worth keeping, and PyYAML would drop every one of them.
 `add` copies a use case from another repository (or a folder) into
 use-cases/<name>/, the name taken from its manifest, refusing one whose
 platform_interface is not this platform's. It links its skills, writes the docs'
-use-case blocks, and merges its platform.example.yaml into platform.yaml: it adds
-the keys the file lacks and never changes one the operator set. That merge is a
+use-case blocks, and merges into platform.yaml the platform.example.yaml of each
+layer it requires that the file does not enable yet, then its own: it adds the
+keys the file lacks and never changes one the operator set. That merge is a
 YAML round-trip, so it saves the old file as platform.yaml.<time>.bak first,
 comments included. It runs no code from the use case; the next synth does.
-.gitignore keeps an added use case out of git; `new` lists its use case there.
+It lists the added folder in .git/info/exclude, so git ignores it; a folder made
+with `new` or by hand stays visible to git.
+
+`enable` does that merge for a use case already under use-cases/, and fails when
+the merged file does not load.
 
 `remove` is the repository side of removing a use case: it deletes the folder,
 its skill links and its docs links. It refuses while platform.yaml still names
-the use case, and never touches a deployment.
+the use case, and never touches a deployment. Without --force it also refuses a
+git clone and a folder with changes git has not committed; without --yes it asks
+first, and refuses when there is no terminal to ask on.
 
 `run` hands an operator command to use-cases/<name>/ops.py, with the platform
 settings exported the way deploy.sh exports them plus the use case's own
@@ -71,6 +82,7 @@ from infra_utils.platform_config import (
     USE_CASES_DIR,
     PlatformConfig,
     UseCaseManifest,
+    broken_use_cases,
     discover_layers,
     discover_use_cases,
     load_platform_config,
@@ -108,9 +120,35 @@ def yaml_scalar(value: str) -> str:
     return json.dumps(value)
 
 
+#: Old part names that still work: `--with console` is `--with app`.
+PART_ALIASES = {"console": "app"}
+
+
 def template_parts(template: Path) -> list[str]:
     """The optional parts a template offers: its `+<part>/` folders."""
     return sorted(p.name[1:] for p in template.glob("+*") if p.is_dir())
+
+
+def part_rules(template: Path) -> dict[str, list[str]]:
+    """The template's `parts.yaml`: each part's `requires`. Read, never copied."""
+    path = template / "parts.yaml"
+    if not path.is_file():
+        return {}
+    raw = yaml.safe_load(path.read_text()) or {}
+    offered = set(template_parts(template))
+    rules: dict[str, list[str]] = {}
+    for part, spec in raw.items():
+        needs = (spec or {}).get("requires") or []
+        if part not in offered or not isinstance(needs, list):
+            raise SystemExit(f"parts.yaml: {part} is not a part of {template}")
+        unknown = sorted(set(needs) - offered)
+        if unknown:
+            raise SystemExit(
+                f"parts.yaml: {part} requires {', '.join(unknown)}, "
+                f"no part of {template}"
+            )
+        rules[part] = list(needs)
+    return rules
 
 
 _SECTION = re.compile(r"\{\{([#^/])([a-z][a-z0-9-]*)\}\}")
@@ -121,7 +159,7 @@ def sections(text: str, parts: set[str]) -> str:
 
     `{{#part}}` keeps what follows when the part is chosen, `{{^part}}` when it is
     not, and `{{/part}}` ends either. A marker is a line of its own, in the file's
-    comment syntax (`# {{#console}}`), so the template itself stays valid code.
+    comment syntax (`# {{#app}}`), so the template itself stays valid code.
     """
     out: list[str] = []
     dropping: list[bool] = []
@@ -154,6 +192,7 @@ def scaffold(
     """Copy template/ → root/<name>/ with tokens filled. Returns the files."""
     if not (template / "manifest.yaml").is_file():
         raise SystemExit(f"{template} is not a use-case template: no manifest.yaml")
+    parts = [PART_ALIASES.get(p, p) for p in parts]
     offered = template_parts(template)
     unknown = sorted(set(parts) - set(offered))
     if unknown:
@@ -161,6 +200,14 @@ def scaffold(
             f"{template} offers no part {', '.join(unknown)}; "
             f"it offers: {', '.join(offered) or 'none'}"
         )
+    rules = part_rules(template)
+    for part in sorted(parts):
+        missing = [r for r in rules.get(part, []) if r not in parts]
+        if missing:
+            raise SystemExit(
+                f"part {part} requires {', '.join(missing)}; "
+                + " ".join(f"add --with {m}" for m in missing)
+            )
     dest = root / name
     if dest.exists():
         raise SystemExit(
@@ -168,21 +215,29 @@ def scaffold(
         )
     tokens = {
         "name": name,
+        "module": name.replace("-", "_"),
         "owner": owner,
         "summary": summary,
         "platform_interface": str(PLATFORM_INTERFACE_VERSION),
     }
-    written: list[Path] = []
+    plan: list[tuple[Path, str, Path]] = []
     for src in sorted(template.rglob("*")):
         rel = src.relative_to(template).as_posix()
-        # A template's .ash.yaml is copied: the new use case owns the suppressions for
-        # its own files, such as its test's secret NAME placeholders.
-        if src.is_dir() or any(
-            (p.startswith(".") and p != ".ash.yaml")
-            # Build output a template folder gathers when its console is built in place.
-            or p in ("__pycache__", "node_modules", "build", "dist")
-            or p.endswith(".tsbuildinfo")
-            for p in rel.split("/")
+        # A template's .ash.yaml, .cdk-nag.yaml and .npmrc are copied: the new use case
+        # owns the suppressions for its own files and stacks, and its app's npm settings.
+        if (
+            src.is_dir()
+            or rel == "parts.yaml"
+            or any(
+                (
+                    p.startswith(".")
+                    and p not in (".ash.yaml", ".cdk-nag.yaml", ".npmrc")
+                )
+                # Build output a template folder gathers when its app is built in place.
+                or p in ("__pycache__", "node_modules", "build", "dist")
+                or p.endswith(".tsbuildinfo")
+                for p in rel.split("/")
+            )
         ):
             continue
         # An optional part's files land at the use case's root, and only when chosen.
@@ -190,14 +245,31 @@ def scaffold(
             part, _, rel = rel[1:].partition("/")
             if part not in parts:
                 continue
-        target = dest / fill(rel, tokens)
+        plan.append((src, rel, dest / fill(rel, tokens)))
+    # A part adds files; it never replaces one, so refuse before anything is written.
+    seen: dict[Path, str] = {}
+    for src, _rel, target in plan:
+        where = src.relative_to(template).as_posix()
+        if target in seen:
+            raise SystemExit(
+                f"{seen[target]} and {where} both write "
+                f"{target.relative_to(dest).as_posix()}; "
+                "a part may add a file, never replace one"
+            )
+        seen[target] = where
+    written: list[Path] = []
+    for src, rel, target in plan:
         if src.is_symlink():
             # A link to shared code stays a link, so a fix to that code reaches this
-            # use case too (sap_kit/console_api.py, say). The asset copies its target.
+            # use case too (sap_kit/webapp_api.py, say). The asset copies its target.
             written.append(target)
             if not dry_run:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.symlink_to(os.path.relpath(src.resolve(), target.parent))
+                # Both ends resolved: a destination reached through a link (/tmp on macOS
+                # is /private/tmp) would otherwise get a link that climbs the wrong tree.
+                target.symlink_to(
+                    os.path.relpath(src.resolve(), target.parent.resolve())
+                )
             continue
         if rel == "manifest.yaml":
             # The manifest is YAML: the free-text values are quoted where their plain
@@ -293,7 +365,6 @@ def cmd_new(a: argparse.Namespace) -> int:
         a.parts,
     )
     note = enable_in_manifest(a.name, manifest, a.dry_run)
-    tracked = None if a.dry_run else list_in_gitignore(a.name, root, keep=True)
     if not a.dry_run:
         # Prove the result loads before telling the user it worked.
         discover_use_cases.cache_clear()
@@ -315,8 +386,6 @@ def cmd_new(a: argparse.Namespace) -> int:
     for f in files:
         print(f"  {f.relative_to(root.parent) if root.parent in f.parents else f}")
     print(note)
-    if tracked:
-        print(tracked)
     print(f"Its other platform.yaml entries: use-cases/{a.name}/platform.example.yaml")
     print("\nNext:")
     print("  ./scripts/deploy.sh design     # the plan now lists uc-" + a.name)
@@ -334,16 +403,22 @@ def cmd_list(a: argparse.Namespace) -> int:
     manifest = Path(os.environ.get("PLATFORM_CONFIG") or a.manifest)
     enabled = _enabled(manifest)
     found = discover_use_cases(root)
-    if not found:
+    broken = broken_use_cases(root)
+    if not found and not broken:
         print("no use cases under use-cases/ (run: deploy.sh usecase new <name>)")
         return 0
-    w = max(len(n) for n in found)
+    w = max(len(n) for n in [*found, *broken])
     print(f"{'NAME'.ljust(w)}  ENABLED  OWNER        STACKS")
     for n, m in found.items():
         print(
             f"{n.ljust(w)}  {'yes' if n in enabled else 'no':7}  {m.owner[:12].ljust(12)} {', '.join(m.stacks)}"
         )
         print(f"{' ' * w}  {m.summary}")
+    for n, why in broken.items():
+        print(
+            f"{n.ljust(w)}  {'yes' if n in enabled else 'no':7}  BROKEN: its manifest does not load"
+        )
+        print(f"{' ' * w}  {why}")
     return 0
 
 
@@ -365,30 +440,39 @@ def _enabled(manifest: Path) -> set[str]:
     )
 
 
-def list_in_gitignore(name: str, root: Path, keep: bool) -> str | None:
-    """Add (keep) or drop the `!use-cases/<name>/` line that keeps a use case in git.
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(  # nosec B603 B607 — git with a fixed argv
+        ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+    )
 
-    A use case written here is tracked; one copied in with `add` is not."""
-    gitignore = root.parent / ".gitignore"
-    text = gitignore.read_text() if gitignore.is_file() else ""
-    anchor = "\nuse-cases/*\n"
-    if anchor not in text:
+
+def exclude_from_git(name: str, root: Path, keep: bool) -> str | None:
+    """List (keep) or unlist use-cases/<name>/ in the checkout's .git/info/exclude.
+
+    Only `add` lists its folder there: a copy of another repository's use case is not
+    this one's to commit. A use case made with `new` or by hand stays visible to git.
+    None outside a git checkout, or when there is nothing to change."""
+    top = _git(root, "rev-parse", "--show-toplevel")
+    path = _git(
+        root, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"
+    )
+    if top.returncode or path.returncode:
         return None
-    line = f"!use-cases/{name}/\n"
-    if keep == (line in text):
+    try:
+        folder = (root / name).resolve().relative_to(Path(top.stdout.strip()).resolve())
+    except ValueError:
         return None
-    if keep:
-        last = max(
-            (m.end() for m in re.finditer(r"^!use-cases/.*\n", text, re.MULTILINE)),
-            default=text.index(anchor) + len(anchor),
-        )
-        text = text[:last] + line + text[last:]
-    else:
-        text = text.replace(line, "")
-    gitignore.write_text(text)
-    if keep:
-        return f"listed use-cases/{name}/ in .gitignore, so git tracks it"
-    return f"took use-cases/{name}/ out of .gitignore"
+    exclude = Path(path.stdout.strip())
+    line = f"/{folder.as_posix()}/"
+    lines = exclude.read_text().splitlines() if exclude.is_file() else []
+    if keep == (line in lines):
+        return None
+    lines = [*lines, line] if keep else [x for x in lines if x != line]
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("".join(f"{x}\n" for x in lines))
+    verb = "listed" if keep else "took"
+    where = "in" if keep else "out of"
+    return f"{verb} {line} {where} {exclude}"
 
 
 def _script(name: str):
@@ -411,11 +495,14 @@ def refresh_links(root: Path) -> list[str]:
     return errors
 
 
-def merge_missing(base: dict, extra: dict, at: str = "") -> tuple[list[str], list[str]]:
+def merge_missing(
+    base: dict, extra: dict, at: str = "", *, prefer_extra: bool = False
+) -> tuple[list[str], list[str]]:
     """Add to base each key of extra it lacks, recursing into mappings both have.
 
-    Never changes a value base already has. Returns (added, kept): the dotted paths
-    added, and those where base keeps a value that differs from extra's."""
+    Never changes a value base already has, unless prefer_extra: then extra's value
+    replaces a differing one. Returns (added, kept): the dotted paths added, and those
+    where base keeps a value that differs from extra's."""
     added: list[str] = []
     kept: list[str] = []
     for key, value in extra.items():
@@ -424,7 +511,9 @@ def merge_missing(base: dict, extra: dict, at: str = "") -> tuple[list[str], lis
             base[key] = value
             added.append(path)
         elif isinstance(value, dict) and isinstance(base[key], dict):
-            more, same = merge_missing(base[key], value, path + ".")
+            more, same = merge_missing(
+                base[key], value, path + ".", prefer_extra=prefer_extra
+            )
             added += more
             kept += same
         elif _entries(value) and _entries(base[key]):
@@ -436,7 +525,10 @@ def merge_missing(base: dict, extra: dict, at: str = "") -> tuple[list[str], lis
             base[key] += new
             added += [f"{path}[{_entry_key(e)}]" for e in new]
         elif base[key] != value:
-            kept.append(path)
+            if prefer_extra:
+                base[key] = value
+            else:
+                kept.append(path)
     return added, kept
 
 
@@ -480,31 +572,66 @@ def to_fill_in(config: dict, added: list[str]) -> list[str]:
     return todo
 
 
-def merge_example(name: str, root: Path, manifest: Path) -> list[str]:
-    """Merge use-cases/<name>/platform.example.yaml into platform.yaml. Returns the
-    lines to print."""
-    example_file = root / name / "platform.example.yaml"
-    if not example_file.is_file():
-        return [enable_in_manifest(name, manifest, dry_run=False)]
-    shown = f"use-cases/{name}/platform.example.yaml"
+def _examples(
+    name: str, requires: list[str], root: Path, config: dict
+) -> list[tuple[Path, str]]:
+    """The example files to merge, each with its label: first the example of each layer
+    the use case requires that `config` does not enable yet, then the use case's own."""
+    enabled = config.get("layers") or {}
+    layers = [r.removeprefix("layer-") for r in requires if r.startswith("layer-")]
+    found = [
+        (LAYERS_DIR / x / "platform.example.yaml", f"layers/{x}/platform.example.yaml")
+        for x in layers
+        if x not in enabled
+    ]
+    found.append(
+        (
+            root / name / "platform.example.yaml",
+            f"use-cases/{name}/platform.example.yaml",
+        )
+    )
+    return [(path, label) for path, label in found if path.is_file()]
+
+
+def merge_entries(
+    name: str, requires: list[str], root: Path, manifest: Path
+) -> tuple[list[str], Path | None]:
+    """Merge into platform.yaml the use case's platform.example.yaml and, before it, the
+    example of each layer it requires that platform.yaml does not enable yet. An
+    example's `{{project}}` and `{{environment}}` become platform.yaml's own. Returns the
+    lines to print, and the backup it saved before writing, if it wrote."""
+    config = (yaml.safe_load(manifest.read_text()) or {}) if manifest.exists() else {}
+    examples = _examples(name, requires, root, config)
+    if not examples:
+        return [enable_in_manifest(name, manifest, dry_run=False)], None
+    shown = " and ".join(label for _, label in examples)
     if not manifest.exists():
         return [
             f"no {manifest.name} yet: run `deploy.sh design`, then merge {shown} into it"
-        ]
-    config = yaml.safe_load(manifest.read_text()) or {}
-    added, kept = merge_missing(config, yaml.safe_load(example_file.read_text()) or {})
+        ], None
+    tokens = {
+        key: str(config.get(key) or PlatformConfig.model_fields[key].default)
+        for key in ("project", "environment")
+    }
+    # The examples first merge with each other, the use case's own last and winning
+    # over a layer's placeholder, so "kept" below names only the operator's values.
+    merged: dict = {}
+    for path, _ in examples:
+        extra = yaml.safe_load(fill(path.read_text(), tokens)) or {}
+        merge_missing(merged, extra, prefer_extra=path.parent == root / name)
+    added, kept = merge_missing(config, merged)
+    # After the examples, so an example's own entry is the one reported as added.
+    added += merge_missing(config, {"use_cases": {name: {}}})[0]
     out = []
+    saved = None
     if added:
-        backup = manifest.with_name(
-            f"{manifest.name}.{time.strftime('%Y%m%d-%H%M%S')}.bak"
-        )
-        shutil.copy2(manifest, backup)
+        saved = backup(manifest)
         manifest.write_text(
             yaml.safe_dump(config, sort_keys=False, default_flow_style=False)
         )
         out.append(f"{manifest.name}: added {', '.join(added)} from {shown}.")
         out.append(
-            f"  Its comments are not kept; {backup.name} is the file as it was, with them."
+            f"  Its comments are not kept; {saved.name} is the file as it was, with them."
         )
     else:
         out.append(f"{manifest.name} already has every entry of {shown}.")
@@ -516,8 +643,19 @@ def merge_example(name: str, root: Path, manifest: Path) -> list[str]:
     if todo:
         out.append("Still to fill in, in " + manifest.name + ":")
         out += [f"  {line}" for line in todo]
-    out.append(f"{shown} explains each entry.")
-    return out
+    out.append(f"What each entry means: {shown}.")
+    return out, saved
+
+
+def backup(manifest: Path) -> Path:
+    """Copy manifest to platform.yaml.<time>.bak, numbered if that name is taken."""
+    stem = f"{manifest.name}.{time.strftime('%Y%m%d-%H%M%S')}"
+    path, n = manifest.with_name(f"{stem}.bak"), 0
+    while path.exists():
+        n += 1
+        path = manifest.with_name(f"{stem}.{n}.bak")
+    shutil.copy2(manifest, path)
+    return path
 
 
 def _fetch(source: str, ref: str, into: Path) -> Path:
@@ -599,7 +737,7 @@ def cmd_add(a: argparse.Namespace) -> int:
     print("Linked its skills and listed it in the docs' use-case blocks.")
     for problem in problems:
         print(f"  WARNING: {problem}")
-    for line in merge_example(uc.name, root, manifest):
+    for line in merge_entries(uc.name, uc.requires, root, manifest)[0]:
         print(line)
     if manifest.exists() and root == USE_CASES_DIR:
         try:
@@ -615,12 +753,10 @@ def cmd_add(a: argparse.Namespace) -> int:
     print("  ./scripts/deploy.sh design     # the plan now lists its stacks")
     print("  ./scripts/deploy.sh build      # deploys the platform and the use case")
     print("  ./scripts/deploy.sh verify     # runs its verify.py last")
-    gitignore = root.parent / ".gitignore"
-    rules = gitignore.read_text() if gitignore.is_file() else ""
-    if "\nuse-cases/*\n" in rules and f"!use-cases/{uc.name}/\n" not in rules:
+    if exclude_from_git(uc.name, root, keep=True):
         print(
-            f"git ignores use-cases/{uc.name}/. To commit it to this repository, add "
-            f"`!use-cases/{uc.name}/` to .gitignore."
+            f"git ignores use-cases/{uc.name}/ (.git/info/exclude). To commit it to "
+            "this repository, delete that line."
         )
     return 0
 
@@ -647,10 +783,45 @@ def _names_of(value, name: str, at: str = "") -> list[str]:
     return found
 
 
+def cmd_enable(a: argparse.Namespace) -> int:
+    root = Path(a.use_cases_dir) if a.use_cases_dir else USE_CASES_DIR
+    manifest = Path(os.environ.get("PLATFORM_CONFIG") or a.manifest)
+    found = discover_use_cases(root)
+    if a.name not in found:
+        return _fail(f"no use case {a.name!r} in {root}: `usecase list` shows them")
+    if not manifest.exists():
+        return _fail(f"no {manifest.name} yet: run `deploy.sh design` first")
+    lines, saved = merge_entries(a.name, found[a.name].requires, root, manifest)
+    for line in lines:
+        print(line)
+    try:
+        load_platform_config(manifest)
+    except ValidationError as exc:
+        was = f"; {saved.name} is the file as it was" if saved else ""
+        return _fail(f"{manifest.name} does not load{was}:\n{_first_errors(exc)}")
+    return 0
+
+
+def _remove_refusal(folder: Path) -> str:
+    """Why remove must not delete folder without --force, or "" when it may: work that
+    exists nowhere else. A copy that `add` made is ignored by git, so it shows no
+    changes; it can be added again."""
+    if (folder / ".git").exists():
+        return "it is a git clone, which may hold work that is not pushed"
+    changed = _git(folder, "status", "--porcelain", "--untracked-files=all", "--", ".")
+    if changed.returncode == 0 and changed.stdout.strip():
+        return (
+            "git shows changes in it that are not committed:\n"
+            + changed.stdout.rstrip()
+        )
+    return ""
+
+
 def cmd_remove(a: argparse.Namespace) -> int:
     root = Path(a.use_cases_dir) if a.use_cases_dir else USE_CASES_DIR
     manifest = Path(os.environ.get("PLATFORM_CONFIG") or a.manifest)
-    if a.name not in discover_use_cases(root):
+    # A folder whose manifest does not load is still removable: it is often why.
+    if a.name not in discover_use_cases(root) and a.name not in broken_use_cases(root):
         return _fail(f"no use case {a.name!r} under use-cases/")
     named = (
         _names_of(yaml.safe_load(manifest.read_text()) or {}, a.name)
@@ -663,8 +834,23 @@ def cmd_remove(a: argparse.Namespace) -> int:
             "deployed, destroy its stacks first; then delete those entries and run this "
             "again (docs/USE_CASE_REMOVAL.md)"
         )
+    refusal = "" if a.force else _remove_refusal(root / a.name)
+    if refusal:
+        return _fail(
+            f"use-cases/{a.name}/ is not removed: {refusal}\nPass --force to delete it anyway."
+        )
+    if not a.yes:
+        if not sys.stdin.isatty():
+            return _fail(
+                f"no terminal to confirm on: pass --yes to delete use-cases/{a.name}/"
+            )
+        if input(f"Delete use-cases/{a.name}/? [y/N]: ").strip().lower() not in (
+            "y",
+            "yes",
+        ):
+            return _fail("aborted; nothing was deleted")
     shutil.rmtree(root / a.name)
-    note = list_in_gitignore(a.name, root, keep=False)
+    note = exclude_from_git(a.name, root, keep=False)
     refresh_links(root)
     print(f"Removed use-cases/{a.name}/, its skill links and its links in the docs.")
     if note:
@@ -680,6 +866,15 @@ def cmd_run(a: argparse.Namespace) -> int:
     )
     root = Path(a.use_cases_dir) if a.use_cases_dir else default
     found = discover(root)
+    if a.show_help or not a.name:
+        word = "layer run" if a.layer else "usecase run"
+        offer = [n for n in found if (root / n / "ops.py").is_file()]
+        print(
+            f"usage: deploy.sh {word} NAME VERB [ARGS]; NAME --help lists its verbs\n"
+            f"{kind}s with commands: {', '.join(offer) or 'none'}",
+            file=sys.stdout if a.show_help else sys.stderr,
+        )
+        return 0 if a.show_help else 2
     if a.name not in found:
         return _fail(f"no {kind} {a.name!r}; available: {', '.join(found) or 'none'}")
     ops = root / a.name / "ops.py"
@@ -698,7 +893,7 @@ def cmd_run(a: argparse.Namespace) -> int:
         os.environ["USE_CASE_CONFIG"] = json.dumps(config.use_cases.get(a.name) or {})
     venv = REPO / ".venv" / "bin" / "python"
     python = str(venv) if venv.exists() else sys.executable
-    os.execv(python, [python, str(ops), a.verb, *a.args])  # nosec B606 — our own file
+    os.execv(python, [python, str(ops), *a.args])  # nosec B606 — our own file
 
 
 def _fail(msg: str) -> int:
@@ -733,7 +928,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="PART",
-        help="add an optional part the template offers (its +PART/ folder), e.g. console",
+        help="add an optional part the template offers (its +PART/ folder), e.g. app",
     )
     n.add_argument("--dry-run", action="store_true")
     n.set_defaults(fn=cmd_new)
@@ -748,22 +943,38 @@ def main(argv: list[str] | None = None) -> int:
         help="replace a copy an earlier add made, e.g. to move to a newer release",
     )
     ad.set_defaults(fn=cmd_add)
+    en = sub.add_parser(
+        "enable",
+        help="add an installed use case's entries, and those of the layers it requires, "
+        "to platform.yaml",
+    )
+    en.add_argument("name")
+    en.set_defaults(fn=cmd_enable)
     rm = sub.add_parser(
         "remove", help="delete use-cases/<name>/ and its links; not its deployment"
     )
     rm.add_argument("name")
+    rm.add_argument("--yes", action="store_true", help="delete without asking")
+    rm.add_argument(
+        "--force",
+        action="store_true",
+        help="delete a git clone, or changes git has not committed, too",
+    )
     rm.set_defaults(fn=cmd_remove)
     ls = sub.add_parser(
         "list", help="discovered use cases and whether the manifest enables them"
     )
     ls.set_defaults(fn=cmd_list)
+    # No argparse help on `run`: `run NAME --help` belongs to ops.py, which lists its verbs.
     r = sub.add_parser(
-        "run", help="run an operator command from use-cases/<name>/ops.py"
+        "run",
+        help="run an operator command from use-cases/<name>/ops.py",
+        add_help=False,
     )
+    r.add_argument("-h", "--help", dest="show_help", action="store_true")
     r.add_argument("--layer", action="store_true", help="a layer's ops.py")
-    r.add_argument("name")
-    r.add_argument("verb")
-    r.add_argument("args", nargs=argparse.REMAINDER)
+    r.add_argument("name", nargs="?")
+    r.add_argument("args", nargs=argparse.REMAINDER, help="VERB [ARGS]")
     r.set_defaults(fn=cmd_run)
     try:
         a = p.parse_args(argv)
@@ -778,6 +989,9 @@ def main(argv: list[str] | None = None) -> int:
             print(e.code, file=sys.stderr)
             return 1
         return int(e.code or 0)
+    # A manifest or platform.yaml that does not load: its message, not a traceback.
+    except (ValueError, yaml.YAMLError) as e:
+        return _fail(str(e))
 
 
 if __name__ == "__main__":

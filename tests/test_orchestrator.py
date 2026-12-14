@@ -90,28 +90,23 @@ def test_default_prompt_when_payload_missing(orchestrator):
     assert result["response"] == "echo: Hello!"
 
 
-def test_readme_does_not_claim_delegation():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "it delegates\n# to sub-agents" not in readme
-    # The fork's README has no invoke example; where one appears, it says what the agent does.
-    if "scripts/invoke.py" in readme:
-        assert "does not call the A2A sub-agents" in readme
-
-
+# The sample orchestrator answers on its own; it does not call the A2A sub-agents.
+# A page that says it delegates promises a capability that is not there.
 DELEGATION_CLAIMS = (
     "delegating orchestrator",
-    "orchestrator (default,\ndelegating",
+    "orchestrator (default, delegating",
     "orchestrator calls sub-agents",
     "orchestrator decides what to delegate",
+    "delegates to sub-agents",
 )
 
 
-def test_docs_do_not_claim_the_orchestrator_delegates():
-    paths = [
-        *sorted((ROOT / "docs").rglob("*.md")),
-        ROOT / "migration" / "simulation" / "DEMO_SCRIPT.md",
-    ]
+def test_no_page_claims_the_orchestrator_delegates():
+    paths = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
     for path in paths:
-        text = path.read_text(encoding="utf-8").lower()
+        # Joined, so a claim wrapped across lines or comment markers is still found.
+        text = " ".join(path.read_text(encoding="utf-8").replace("#", " ").split())
         for claim in DELEGATION_CLAIMS:
-            assert claim not in text, f"{path.relative_to(ROOT)} claims: {claim!r}"
+            assert claim not in text.lower(), (
+                f"{path.relative_to(ROOT)} claims: {claim!r}"
+            )

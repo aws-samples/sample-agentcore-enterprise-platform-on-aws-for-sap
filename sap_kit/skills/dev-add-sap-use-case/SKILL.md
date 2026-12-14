@@ -28,16 +28,21 @@ so a use case that seeds test data checks it first. Most of the time is the depl
 ```
 
 `<name>` is lowercase letters, digits and hyphens, 3 to 41 characters. The command writes
-`use-cases/<name>/` and adds `<name>: {}` under `use_cases:` in `platform.yaml`. It also adds
-`!use-cases/<name>/` to `.gitignore`, so git tracks the new folder. Keep the manifest's
+`use-cases/<name>/` and adds `<name>: {}` under `use_cases:` in `platform.yaml`. git sees the
+new folder, so commit it with the rest of your change. Keep the manifest's
 `requires`, its `reader` client and its `platform_interface`: the stack claims for that
 client, and the synth refuses a `platform_interface` that is not the platform's.
 
-Add `--with console` when people need a web page for it. The use case then also gets a
-starter console: `frontend/` and `api/index.py`, which it owns, around the sign-in, hosting
-and API plumbing in `sap_kit/console.py`. Its walkthrough's "The console" section says how
+Every scaffold also gets a read-only agent: `agent/` and the stack
+`<prefix>-uc-<name>-agent`. It reads SAP as the use case's `reader` client and needs brokered
+identity (Cognito): under `identity.mode: direct` the synth stops. Ask it one question with
+`./scripts/deploy.sh usecase run <name> ask "<question>"`.
+
+Add `--with app` when people need a web page for it. The use case then also gets a
+starter app: `frontend/` and `api/index.py`, which it owns, around the sign-in, hosting
+and API plumbing in `sap_kit/webapp.py`. Its walkthrough's "The app" section says how
 to add a page or a route, and that a user needs the `<name>-users` group. Skip it when a
-desktop MCP client, a ticket or a chat answers the need; a console is more to secure.
+desktop MCP client, a ticket or a chat answers the need; an app is more to secure.
 
 The use case may already exist in another repository. Then add it instead of scaffolding
 it, and continue at step 2:
@@ -51,8 +56,9 @@ skills and pages, and adds its `platform.example.yaml` entries, its access row i
 `platform.yaml`. It never changes a value already set there, and it saves the old file as
 `platform.yaml.<time>.bak` first, because the rewrite removes the comments. Then it prints
 what is left to fill in, such as a placeholder address or a secret to create.
-`./scripts/deploy.sh usecase remove <name>` deletes the folder and its links again. It
-changes no deployment.
+`./scripts/deploy.sh usecase remove <name> --yes` deletes the folder and its links again. It
+changes no deployment, and refuses a folder with changes git has not committed unless you
+pass `--force`.
 
 Its manifest's `docs:` block lists its walkthrough in the platform's entry pages. Run
 `python scripts/gen_use_case_index.py` to add it there, and again whenever you change that
@@ -85,12 +91,12 @@ the synth warns when it reaches a production system.
 ## 3. Deploy
 
 ```bash
-./scripts/deploy.sh design   # the plan lists uc-<name>
+./scripts/deploy.sh design   # the plan lists uc-<name> and uc-<name>-agent
 ./scripts/deploy.sh build
 ```
 
 `build` updates the gateway stack (the new `reader` client), the layer (the new ceiling) and
-deploys `<project>-<env>-uc-<name>`.
+deploys `<project>-<env>-uc-<name>` and `<project>-<env>-uc-<name>-agent`.
 
 ## 4. Verify
 
@@ -100,10 +106,12 @@ deploys `<project>-<env>-uc-<name>`.
 
 It runs `use-cases/<name>/verify.py` last. As the `reader`, on the first system the claim
 reads, it proves a SAP read answers and a SAP write is refused, and under Cedar `ENFORCE`
-that no SAP write tool is offered:
+that no SAP write tool is offered. It also checks that the agent refuses a call without a
+bearer and answers its reader through a SAP read tool:
 
 ```text
 OK: <name>'s reader read SAP system s4 through sap-s4, was refused odata_update, and is offered no SAP write
+OK: <name>'s agent refuses a call without a bearer and answered its reader through sap-s4
 ```
 
 | `FAIL:` | Cause and fix |
@@ -112,6 +120,9 @@ OK: <name>'s reader read SAP system s4 through sap-s4, was refused odata_update,
 | `the claim reads no SAP system` | The claim names no system to read: check `layers.sap.access.<name>` and the claim in `stack.py`, then redeploy `uc-<name>` |
 | `tools/list for the reader lacks sap-<system>___find_sap_services` | No read permit for its scope: redeploy `uc-<name>`. Under `identity.mode: direct` pass `principals=` to `permits` |
 | `... did not answer` with `success: false` | SAP refused the layer's service account: the layer's walkthrough, troubleshooting |
+| `runtimes/<name>/arn not found; is the use case deployed?` | The agent stack, `uc-<name>-agent`, is not deployed: run `build` |
+| `the agent answered without a sap-<system>___ tool` | The model chose not to call the tool: run `verify` again, or adjust the prompt in `agent/agent.py` |
+| `the agent refused its reader`, `the agent runtime could not be reached` or `the agent did not finish a run` | The runtime refused the reader's token, or could not be reached: check that `uc-<name>-agent` is deployed and that `deploy.sh usecase run <name> ask "..."` shows the same error |
 | `Refused by the Gateway: no use case claims SAP access for this client` | The access row was added after the use case deployed, or the claim was rewritten outside CloudFormation: redeploy `uc-<name>` |
 
 ## 5. Build on it

@@ -10,6 +10,7 @@ never calls an AWS mutation API and never prints a secret value.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -41,9 +42,26 @@ READ_ONLY_AWS_CALLS = {
     ("iam", "get-account-summary"),
     ("ec2", "describe-vpc-endpoints"),
     ("ec2", "describe-vpcs"),
+    ("secretsmanager", "describe-secret"),
     ("secretsmanager", "get-secret-value"),
     ("sts", "get-caller-identity"),
 }
+
+
+#: Secrets CloudFormation resolves into a resource at deploy (the IdP's client secret
+#: into the user pool's OIDC provider, the federated M2M secret into the workload's
+#: credential provider): an empty value there fails the deploy halfway, so doctor
+#: also reads their length. Every other secret is only checked to exist.
+VALUE_CHECKED_SECRETS = frozenset({"enterprise IdP", "federated M2M"})
+
+
+def _secret_error(stderr: str, verb: str) -> str:
+    error = stderr.lower()
+    if "resourcenotfound" in error or "can't find" in error:
+        return "does not exist"
+    if "accessdenied" in error or "not authorized" in error:
+        return f"cannot be {verb} by the active identity"
+    return "could not be checked"
 
 
 def declared_secrets(block: object, path: str) -> list[tuple[str, str]]:
@@ -171,7 +189,7 @@ class Preflight:
     def run_secrets_only(self, *, skip_idp: bool = False) -> int:
         """The doctor's declared-secret check alone, for deploy.sh.
 
-        Exit codes: 0 all declared secrets readable (or no manifest), 1 a
+        Exit codes: 0 all declared secrets exist (or no manifest), 1 a
         secret is missing or the manifest/account check failed, 3 the Python
         dependencies needed to read the manifest are not installed yet.
         """
@@ -186,20 +204,20 @@ class Preflight:
             return 1
         missing = self._check_secrets(skip_idp=skip_idp)
         if missing:
-            print("Missing or unreadable declared secrets: " + ", ".join(missing))
+            print("Missing or unusable declared secrets: " + ", ".join(missing))
             return 1
-        print("All declared secrets are readable. No AWS resources were changed.")
+        print("All declared secrets exist. No AWS resources were changed.")
         return 0
 
     def _check_local_tools(self) -> None:
         major, minor = self.python_version[:2]
-        if (major, minor) == (3, 13):
+        if (major, minor) >= (3, 13):
             self.reporter.pass_("Python", f"{major}.{minor}")
         else:
             self.reporter.fail(
                 "Python",
                 f"{major}.{minor} is active; create the virtual environment with "
-                "python3.13",
+                "Python 3.13 or newer (python3.13, or a python3 that is 3.13+)",
             )
 
         self._check_versioned_tool(
@@ -207,7 +225,7 @@ class Preflight:
             ("node", "--version"),
             minimum_major=20,
             supported_majors={20, 22, 24},
-            # Vite 7 (a use-case console build at synth) needs ^20.19 || >=22.12.
+            # Vite 7 (a use case's app build at synth) needs ^20.19 || >=22.12.
             minimum_minor={20: 19, 22: 12},
         )
         self._check_versioned_tool("npm", ("npm", "--version"))
@@ -215,7 +233,7 @@ class Preflight:
             "AWS CLI", ("aws", "--version"), executable="aws", minimum_major=2
         )
         self._check_versioned_tool(
-            "Bash", ("bash", "--version"), executable="bash", minimum_major=4
+            "Bash", ("bash", "--version"), executable="bash", minimum_version=(4, 4)
         )
 
         if not self.which("npx"):
@@ -251,6 +269,7 @@ class Preflight:
         minimum_major: int | None = None,
         supported_majors: set[int] | None = None,
         minimum_minor: dict[int, int] | None = None,
+        minimum_version: tuple[int, int] | None = None,
     ) -> None:
         command = executable or args[0]
         if not self.which(command):
@@ -261,6 +280,15 @@ class Preflight:
             self.reporter.fail(subject, f"{command} could not report its version")
             return
         detail = (result.stdout or result.stderr).splitlines()[0]
+        if minimum_version is not None:
+            match = re.search(r"(\d+)\.(\d+)", detail)
+            found = (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+            if found < minimum_version:
+                required = ".".join(str(part) for part in minimum_version)
+                self.reporter.fail(
+                    subject, f"{detail}; version {required}+ is required"
+                )
+                return
         if minimum_major is not None or supported_majors is not None:
             match = re.search(r"(\d+)(?:\.(\d+))", detail)
             major = int(match.group(1)) if match else 0
@@ -299,14 +327,13 @@ class Preflight:
             from infra_utils.platform_config import (
                 apply_environment_overrides,
                 load_platform_config,
-                region_override_error,
+                region_override_warning,
             )
 
             config = load_platform_config(self.manifest)
-            # The one override that names no secret: say what it is, not "parse".
-            if problem := region_override_error(config, dict(os.environ)):
-                self.reporter.fail("AWS Region", problem)
-                return False
+            # platform.yaml's region wins over an exported AWS_REGION; say so.
+            if warning := region_override_warning(config, dict(os.environ)):
+                self.reporter.warn("AWS Region", warning)
             self.config = apply_environment_overrides(config)
         except ModuleNotFoundError as exc:
             self.missing_dependency = True
@@ -386,8 +413,9 @@ class Preflight:
         expected = self.config.deployment.platform_account
         strategy = self.config.deployment.strategy
         region = self.config.region
-        # deploy.sh deploys to platform.yaml's region (its default included), and an
-        # exported AWS_REGION that contradicts it already failed loading the manifest.
+        # deploy.sh deploys to platform.yaml's region (its default included), over an
+        # exported AWS_REGION (warned about when loading the manifest), and every
+        # regional call here names it.
         self.reporter.pass_("AWS Region", region)
 
         if strategy == "federated":
@@ -468,45 +496,87 @@ class Preflight:
             return []
         missing: list[str] = []
         for label, name in required:
-            result = self.runner.run(
-                (
-                    "aws",
-                    "secretsmanager",
-                    "get-secret-value",
-                    "--secret-id",
-                    name,
-                    "--query",
-                    "length(SecretString)",
-                    "--output",
-                    "text",
-                    "--region",
-                    self.config.region,
-                )
-            )
-            if (
-                result.returncode == 0
-                and result.stdout.isdigit()
-                and int(result.stdout) > 0
-            ):
-                self.reporter.pass_(
+            problem = self._secret_problem(label, name)
+            if problem:
+                self.reporter.fail(
                     f"Secret ({label})",
-                    f"{name} is readable and non-empty in {self.config.region}",
+                    f"{name} {problem} in account {self.account}, Region "
+                    f"{self.config.region}; create or repair it before build",
                 )
-                continue
-            error = result.stderr.lower()
-            if "resourcenotfound" in error or "can't find" in error:
-                reason = "does not exist"
-            elif "accessdenied" in error or "not authorized" in error:
-                reason = "cannot be read by the active identity"
-            else:
-                reason = "is empty, binary, or could not be validated"
-            self.reporter.fail(
-                f"Secret ({label})",
-                f"{name} {reason} in account {self.account}, Region "
-                f"{self.config.region}; create or repair it before build",
-            )
-            missing.append(name)
+                missing.append(name)
         return missing
+
+    def _secret_problem(self, label: str, name: str) -> str | None:
+        """Why the secret `name` cannot serve the deploy, or None (reported as passed).
+
+        DescribeSecret only, so the check never reads a runtime value and runs under
+        ReadOnlyAccess: the secret exists, is not being deleted, and has a current
+        version. The values CloudFormation itself resolves into a resource at deploy
+        (VALUE_CHECKED_SECRETS) are also read for length, since an empty one fails the
+        deploy halfway; an identity that may not read them gets a warning instead.
+        """
+        assert self.config is not None
+        region = self.config.region
+        result = self.runner.run(
+            (
+                "aws",
+                "secretsmanager",
+                "describe-secret",
+                "--secret-id",
+                name,
+                "--output",
+                "json",
+                "--region",
+                region,
+            )
+        )
+        if result.returncode != 0:
+            return _secret_error(result.stderr, "described")
+        try:
+            info = json.loads(result.stdout or "{}")
+        except json.JSONDecodeError:
+            return "could not be checked"
+        if info.get("DeletedDate"):
+            return "is scheduled for deletion"
+        stages = (info.get("VersionIdsToStages") or {}).values()
+        if not any("AWSCURRENT" in s for s in stages):
+            return "has no value yet (no AWSCURRENT version)"
+        subject = f"Secret ({label})"
+        if label not in VALUE_CHECKED_SECRETS:
+            self.reporter.pass_(subject, f"{name} exists in {region}")
+            return None
+        result = self.runner.run(
+            (
+                "aws",
+                "secretsmanager",
+                "get-secret-value",
+                "--secret-id",
+                name,
+                "--query",
+                "length(SecretString)",
+                "--output",
+                "text",
+                "--region",
+                region,
+            )
+        )
+        if result.returncode == 0:
+            if result.stdout.isdigit() and int(result.stdout) > 0:
+                self.reporter.pass_(subject, f"{name} exists and is non-empty")
+                return None
+            return "is empty or binary"
+        if (
+            _secret_error(result.stderr, "read")
+            == "cannot be read by the active identity"
+        ):
+            self.reporter.warn(
+                subject,
+                f"{name} exists in {region}; this identity may not read it, so "
+                "it is not checked for an empty value (CloudFormation reads it at "
+                "deploy)",
+            )
+            return None
+        return _secret_error(result.stderr, "read")
 
     def _effective_model(self) -> str:
         assert self.config is not None
@@ -523,6 +593,39 @@ class Preflight:
             re.MULTILINE,
         )
         return match.group(1) if match else ""
+
+    def _check_model_arn(self, model: str) -> None:
+        """A model named by ARN (an application inference profile, a provisioned
+        throughput): looked up when it is a profile or a foundation model, and only
+        ever a warning, since `verify` proves the invocation after build."""
+        assert self.config is not None
+        kind = model.split(":", 5)[-1].split("/", 1)[0]
+        if kind in {"inference-profile", "application-inference-profile"}:
+            args = ("get-inference-profile", "--inference-profile-identifier")
+        elif kind == "foundation-model":
+            args = ("get-foundation-model", "--model-identifier")
+        else:
+            self.reporter.warn(
+                "Bedrock model",
+                f"{model} is a {kind} ARN, which doctor does not look up; `verify` "
+                "proves invocation after build",
+            )
+            return
+        result = self.runner.run(
+            ("aws", "bedrock", *args, model, "--region", self.config.region)
+        )
+        if result.returncode == 0:
+            self.reporter.pass_(
+                "Bedrock model",
+                f"{model} is discoverable from {self.config.region}; "
+                "`verify` proves actual invocation after build",
+            )
+            return
+        self.reporter.warn(
+            "Bedrock model",
+            f"{model} could not be looked up from {self.config.region}; confirm the "
+            "ARN, its Region and Bedrock access. `verify` proves invocation after build",
+        )
 
     def _check_model(self) -> None:
         assert self.config is not None
@@ -545,6 +648,9 @@ class Preflight:
                 "Bedrock model",
                 "could not determine the effective model; set agents.model_id",
             )
+            return
+        if model.startswith("arn:"):
+            self._check_model_arn(model)
             return
         geography = model.split(".", 1)[0]
         if geography in {"apac", "au", "ca", "eu", "global", "jp", "us", "us-gov"}:
@@ -673,6 +779,8 @@ class Preflight:
                 "Subnets[].[SubnetId,VpcId,AvailabilityZoneId]",
                 "--output",
                 "json",
+                "--region",
+                self.config.region,
             )
         )
         if result.returncode != 0:
@@ -723,6 +831,8 @@ class Preflight:
                 "Vpcs[0].CidrBlockAssociationSet[].CidrBlock",
                 "--output",
                 "json",
+                "--region",
+                self.config.region,
             )
         )
         if ranges.returncode != 0:
@@ -750,6 +860,8 @@ class Preflight:
                 "VpcEndpoints[?PrivateDnsEnabled].ServiceName",
                 "--output",
                 "json",
+                "--region",
+                self.config.region,
             )
         )
         if found.returncode != 0:

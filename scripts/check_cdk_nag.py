@@ -9,13 +9,14 @@ reports the scanner PASSED, so this runs it directly, the way ASH does: each
 as an aspect. Suppressions come from .cdk-nag.yaml and are applied with
 NagSuppressions, so cdk-nag itself records each one and its reason.
 
-    check_cdk_nag.py [--config .cdk-nag.yaml] <templates-dir>...
+    check_cdk_nag.py [--config .cdk-nag.yaml] [--fail-on-expired] <templates-dir>...
 
-Exit 1 on any unsuppressed error-level finding, on a suppression entry that
+Exit 1 on any unsuppressed error-level finding, or on a suppression entry that
 matched nothing in one of the stacks it names (a stale entry hides the next
-regression on that resource), or
-on one past its expiration (a re-review date, as in .ash.yaml).
-Warnings are printed, never gating. Needs cdk-nag in the interpreter and Node on
+regression on that resource). An entry past its expiration (a re-review date, as in
+.ash.yaml) is reported as a warning and keeps suppressing, so a fork's CI does not
+turn red on a date; --fail-on-expired makes it fail the gate, for the team that owns
+the re-reviews. Warnings are printed, never gating. Needs cdk-nag in the interpreter and Node on
 PATH (jsii).
 """
 
@@ -268,6 +269,31 @@ def canary(tmp: Path) -> bool:
     }
 
 
+def expired_entries(entries: list[dict], today: str) -> list[dict]:
+    """Entries whose expiration (an ISO date) is before `today`."""
+    return [e for e in entries if str(e["expiration"]) < today]
+
+
+def stale_entries(
+    loaded: list[tuple[Path, dict]], used: Counter, only_from: list[Path] | None
+) -> list[tuple[dict, str]]:
+    """(entry, stack) pairs that matched nothing in that stack, from `only_from`'s
+    files when given."""
+    checked = {p.resolve() for p in only_from or []}
+    return [
+        (e, st)
+        for i, (path, e) in enumerate(loaded)
+        if not checked or path.resolve() in checked
+        for st in e["stacks"]
+        if not used[i, st]
+    ]
+
+
+def gate(errors: list, stale: list, expired: list, *, fail_on_expired: bool) -> int:
+    """The exit code: an expired entry fails only when asked to."""
+    return 1 if errors or stale or (expired and fail_on_expired) else 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("dirs", nargs="+", type=Path)
@@ -277,6 +303,18 @@ def main(argv: list[str]) -> int:
         action="append",
         help="a suppressions file; repeat for more. Default: .cdk-nag.yaml and each "
         "use case's and layer's own .cdk-nag.yaml",
+    )
+    ap.add_argument(
+        "--stale-from",
+        type=Path,
+        action="append",
+        help="only this file's entries can be stale; repeat for more. Default: every "
+        "file. A scan of one owner's fixtures cannot tell another owner's entry stale",
+    )
+    ap.add_argument(
+        "--fail-on-expired",
+        action="store_true",
+        help="fail on a suppression past its expiration; otherwise it is a warning",
     )
     ap.add_argument(
         "--report",
@@ -292,7 +330,10 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 1
-    entries = [e for path in a.config or default_configs() for e in load_config(path)]
+    loaded = [
+        (path, e) for path in a.config or default_configs() for e in load_config(path)
+    ]
+    entries = [e for _, e in loaded]
     templates = sorted(p for d in a.dirs for p in d.rglob("*.template.json"))
     if not templates:
         print(
@@ -330,14 +371,8 @@ def main(argv: list[str]) -> int:
         x for x in lines if x["compliance"] == "Non-Compliant" and x["level"] != "Error"
     ]
     # Per stack: an entry naming a stack it no longer matches there is stale too.
-    stale = [
-        (e, st) for i, e in enumerate(entries) for st in e["stacks"] if not used[i, st]
-    ]
-    expired = [
-        e
-        for e in entries
-        if str(e["expiration"]) < datetime.now(UTC).date().isoformat()
-    ]
+    stale = stale_entries(loaded, used, a.stale_from)
+    expired = expired_entries(entries, datetime.now(UTC).date().isoformat())
 
     by_rule = Counter(x["rule"] for x in errors)
     for x in errors:
@@ -350,7 +385,8 @@ def main(argv: list[str]) -> int:
         )
     for e in expired:
         print(
-            f"EXPIRED suppression {e['rule']} {e['stacks']} ({e['expiration']}): re-review it"
+            f"{'EXPIRED' if a.fail_on_expired else 'warn  expired'} suppression "
+            f"{e['rule']} {e['stacks']} ({e['expiration']}): re-review it"
         )
     suppressed = sum(1 for x in lines if x["compliance"] == "Suppressed")
     print(
@@ -358,7 +394,7 @@ def main(argv: list[str]) -> int:
         f"{dict(by_rule)}, {len(warnings)} warnings, {suppressed} suppressed, "
         f"{len(stale)} stale and {len(expired)} expired suppressions"
     )
-    return 1 if errors or stale or expired else 0
+    return gate(errors, stale, expired, fail_on_expired=a.fail_on_expired)
 
 
 if __name__ == "__main__":

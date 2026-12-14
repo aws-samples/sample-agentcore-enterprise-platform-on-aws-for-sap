@@ -8,6 +8,8 @@ Add this use case's own tests beside this one; pytest.ini collects use-cases/*/t
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import subprocess  # nosec B404 — running our own scripts, no shell
 import sys
@@ -57,10 +59,30 @@ def test_the_stack_synthesizes_from_the_example_config():
     assert result.returncode == 0, result.stderr[-2000:]
     for suffix in yaml.safe_load((UC / "manifest.yaml").read_text())["stacks"]:
         assert (out / f"agentcore-workshop-dev-{suffix}.template.json").is_file()
+    agent = json.loads(
+        (out / "agentcore-workshop-dev-uc-hello-sap-agent.template.json").read_text()
+    )
+    (runtime,) = [
+        r["Properties"]
+        for r in agent["Resources"].values()
+        if r["Type"] == "AWS::BedrockAgentCore::Runtime"
+    ]
+    env = runtime["EnvironmentVariables"]
+    tools = env["AGENT_TOOLS"].split(",")
+    assert "sap-s4___find_sap_services" in tools
+    assert all(
+        t.rsplit("___", 1)[1] not in ("odata_create", "odata_update") for t in tools
+    )
+    # Only the reader may invoke it.
+    (allowed,) = runtime["AuthorizerConfiguration"]["CustomJWTAuthorizer"][
+        "AllowedClients"
+    ]
+    assert "gateway/use-case-clients/hello-sap/reader/client-id" in json.dumps(allowed)
+    assert "RUN_EVENTS_HTTP_DOMAIN" not in env
 
 
-def test_verify_fails_without_a_deployment():
-    env = {
+def _no_aws_env() -> dict[str, str]:
+    return {
         "PATH": os.environ["PATH"],
         "HOME": os.environ.get("HOME", "/tmp"),  # nosec B108 — only a fallback HOME
         "AWS_CONFIG_FILE": os.devnull,
@@ -68,6 +90,10 @@ def test_verify_fails_without_a_deployment():
         "AWS_EC2_METADATA_DISABLED": "true",
         "AWS_REGION": "us-east-1",
     }
+
+
+def test_verify_fails_without_a_deployment():
+    env = _no_aws_env()
     result = subprocess.run(  # nosec B603 — fixed argv
         [sys.executable, str(UC / "verify.py")],
         env=env,
@@ -79,3 +105,113 @@ def test_verify_fails_without_a_deployment():
     assert result.returncode == 1, result.stdout
     assert result.stderr.startswith("FAIL:"), result.stderr
     assert "Traceback" not in result.stderr
+
+
+def _ops(*args: str):
+    return subprocess.run(  # nosec B603 — fixed argv
+        [sys.executable, str(UC / "ops.py"), *args],
+        env=_no_aws_env(),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_ask_fails_without_a_deployment():
+    result = _ops("ask", "Which SAP services can you read?")
+    assert result.returncode == 1, result.stdout
+    assert "FAIL:" in result.stderr + result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_ask_needs_a_question():
+    assert _ops("ask").returncode == 2
+
+
+def _load(stem: str):
+    spec = importlib.util.spec_from_file_location(f"uc_{stem}", UC / f"{stem}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class _Ssm:
+    class exceptions:
+        class ParameterNotFound(Exception):
+            pass
+
+    def get_parameter(self, Name):
+        return {"Parameter": {"Value": "arn:aws:bedrock-agentcore:x:1:runtime/r"}}
+
+
+@pytest.fixture
+def ask_in_process(monkeypatch):
+    """ops.ask with AWS and the reader's sign-in stubbed; returns a setter for the answer."""
+    import boto3
+
+    from sap_kit import agent_call, mcp_gateway_proxy
+
+    monkeypatch.setattr(boto3, "client", lambda *a, **k: _Ssm())
+    monkeypatch.setattr(
+        mcp_gateway_proxy, "ReaderToken", lambda *a, **k: lambda: "bearer"
+    )
+
+    def given(answer):
+        def fake(arn, region, bearer, question, *, session, out=None, **kw):
+            out("partial")
+            return answer
+
+        monkeypatch.setattr(agent_call, "ask", fake)
+
+    return given
+
+
+def test_ops_ask_prints_the_tools_it_called(ask_in_process, capsys):
+    from sap_kit.agent_call import Answer
+
+    ask_in_process(Answer("partial", ["sap-s4___find_sap_services"], True, None))
+    assert _load("ops").ask(["Which", "services?"]) == 0
+    assert "Tools called: sap-s4___find_sap_services" in capsys.readouterr().out
+
+
+def test_ops_ask_fails_on_a_run_error(ask_in_process, capsys):
+    from sap_kit.agent_call import Answer
+
+    ask_in_process(Answer("partial", [], False, "the run stopped"))
+    assert _load("ops").ask(["Hi?"]) == 1
+    assert "FAIL: the run stopped" in capsys.readouterr().err
+
+
+def _agent_check(monkeypatch, *, tools, no_bearer_raises):
+    from sap_kit import agent_call
+
+    def fake(arn, region, bearer, question, *, session, **kw):
+        if bearer is None:
+            if no_bearer_raises:
+                raise agent_call.AgentError(401, "no")
+            return agent_call.Answer("ok", tools, True, None)
+        return agent_call.Answer("ok", tools, True, None)
+
+    monkeypatch.setattr(agent_call, "ask", fake)
+    _load("verify")._check_agent(
+        lambda name: "arn", lambda: "bearer", "us-east-1", "sap-s4"
+    )
+
+
+def test_the_agent_check_passes_when_it_calls_a_sap_tool(monkeypatch):
+    _agent_check(
+        monkeypatch, tools=["sap-s4___find_sap_services"], no_bearer_raises=True
+    )
+
+
+def test_the_agent_check_fails_without_a_sap_tool(monkeypatch):
+    with pytest.raises(SystemExit, match="FAIL:"):
+        _agent_check(monkeypatch, tools=[], no_bearer_raises=True)
+
+
+def test_the_agent_check_fails_when_no_bearer_is_answered(monkeypatch):
+    with pytest.raises(SystemExit, match="FAIL:"):
+        _agent_check(
+            monkeypatch, tools=["sap-s4___find_sap_services"], no_bearer_raises=False
+        )

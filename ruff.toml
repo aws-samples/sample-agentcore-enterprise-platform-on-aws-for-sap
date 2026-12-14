@@ -4,3 +4,6 @@
 # (agent-code/<pattern>/); renaming them to valid module names would break the build paths.
 "agent-code/claude-sdk-multi-agent/**/__init__.py" = ["N999"]
 "agent-code/claude-sdk-multi-agent/__init__.py" = ["N999"]
+# The use-case template's check package is named by a scaffold token ({{module}}_check/);
+# the scaffold writes a valid module name.
+"sap_kit/templates/*/+approvals/*_check/__init__.py" = ["N999"]

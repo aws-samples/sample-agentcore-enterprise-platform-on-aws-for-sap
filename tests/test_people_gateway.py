@@ -77,11 +77,6 @@ def test_on_adds_one_stack_after_the_agent_gateway():
     assert stacks[i + 1] == "agentcore-workshop-dev-people-gateway"
 
 
-def test_the_old_key_is_refused_with_where_it_moved():
-    with pytest.raises(ValidationError, match="gateway.people.remote_clients"):
-        _config(remote_clients=[QUICK])
-
-
 def test_enabled_needs_a_client_and_clients_need_enabled():
     with pytest.raises(ValidationError, match="at least one"):
         _config(people={"enabled": True})
@@ -246,31 +241,6 @@ def test_gate_2_is_on_every_request_with_the_token_by_default():
     assert env["ISSUER"] == "https://issuer.example.com"
     assert env["RESOURCE_PARAMETER"] == "/proj/dev/people-gateway/url"
     assert env["CLIENT_NAMES"] == "quick"
-    assert "CLAIMS_PATH" not in env
-
-
-def test_claims_from_the_gateways_input_turn_the_headers_off():
-    t = _people(claims_path="mcp.gatewayRequest.context.claims")
-    (gw,) = _of(t, "AWS::BedrockAgentCore::Gateway")
-    assert gw["InterceptorConfigurations"][0]["InputConfiguration"] == {
-        "PassRequestHeaders": False
-    }
-    (fn,) = [
-        f
-        for f in _of(t, "AWS::Lambda::Function")
-        if f.get("FunctionName") == "proj-dev-people-interceptor"
-    ]
-    assert fn["Environment"]["Variables"]["CLAIMS_PATH"] == (
-        "mcp.gatewayRequest.context.claims"
-    )
-
-
-@pytest.mark.parametrize(
-    "path", ["mcp.gatewayRequest.headers", "mcp.gatewayRequest.body.x"]
-)
-def test_claims_are_never_read_from_what_the_client_writes(path):
-    with pytest.raises(ValueError, match="client writes"):
-        _people(claims_path=path)
 
 
 def test_the_role_is_this_gateways_and_invokes_only_the_interceptor():

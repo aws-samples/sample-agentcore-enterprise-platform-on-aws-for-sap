@@ -10,10 +10,10 @@ import json
 
 import pytest
 import yaml
+from app_synth import synth_app
 from pydantic import ValidationError
 
 from infra_utils.platform_config import PlatformConfig
-from tests.app_synth import synth_app
 
 VPC = "vpc-0abc1234def56789a"
 SUBNETS = ["subnet-0aaa1111bbbb2222c", "subnet-0ddd3333eeee4444f"]
@@ -75,7 +75,8 @@ def _of(template: dict, kind: str) -> list[dict]:
             "own private",
         ),
         ({"endpoints": "none"}, "needs an imported vpc_id"),
-        ({"cidr": "10.1.0.0/24"}, "/16 to /22"),
+        ({"cidr": "10.1.0.0/24"}, "security.vpc.cidr .*/16 to /20"),
+        ({"cidr": "52.0.0.0/16"}, "not a private range"),
         ({"cidr": "10.1.0.1/16"}, "host bits"),
         (
             {"private_subnet_ids": ["subnet-x", "subnet-x"], "vpc_id": VPC},
@@ -86,6 +87,49 @@ def _of(template: dict, kind: str) -> list[dict]:
 def test_a_half_or_wrong_vpc_block_is_refused(vpc, message):
     with pytest.raises(ValidationError, match=message):
         PlatformConfig.model_validate(yaml.safe_load(_config(vpc)))
+
+
+def test_a_created_vpcs_cidr_sets_vpc_cidr():
+    # One value for the stack and the use cases' ctx, whichever key names it.
+    cfg = PlatformConfig.model_validate(
+        {"security": {"networking": True, "vpc": {"cidr": "172.20.0.0/16"}}}
+    )
+    assert cfg.security.vpc_cidr == "172.20.0.0/16"
+    same = {"vpc_cidr": "172.20.0.0/16", "vpc": {"cidr": "172.20.0.0/16"}}
+    assert (
+        PlatformConfig.model_validate(
+            {"security": {"networking": True, **same}}
+        ).security.vpc_cidr
+        == "172.20.0.0/16"
+    )
+    with pytest.raises(ValidationError, match="disagree"):
+        PlatformConfig.model_validate(
+            {
+                "security": {
+                    "networking": True,
+                    "vpc_cidr": "10.0.0.0/16",
+                    "vpc": {"cidr": "172.20.0.0/16"},
+                }
+            }
+        )
+
+
+def test_an_imported_vpc_keeps_vpc_cidr_and_refuses_client_subnets():
+    imported = {"vpc_id": VPC, "private_subnet_ids": SUBNETS, "cidr": "10.9.0.0/24"}
+    cfg = PlatformConfig.model_validate(
+        {"security": {"networking": True, "vpc": imported}}
+    )
+    assert cfg.security.vpc_cidr == "10.0.0.0/16"
+    with pytest.raises(ValidationError, match="its owner's"):
+        PlatformConfig.model_validate(
+            {
+                "security": {
+                    "networking": True,
+                    "client_subnets": True,
+                    "vpc": imported,
+                }
+            }
+        )
 
 
 def test_the_vpc_block_needs_networking():

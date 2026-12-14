@@ -4,7 +4,7 @@ Short answers, each with the page that has the detail. Each use case answers the
 about itself on its own page:
 
 <!-- use-cases:begin faq -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/faq.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/faq.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## General
@@ -55,8 +55,10 @@ Microsoft Entra ID, SAP runs as the signed-in person. SAP calls this principal p
 [Which flow](../../layers/sap/walkthrough.md#sign-in-flows)
 
 **Our SAP certificate comes from an internal certificate authority (CA). Will it work?**
-No. The SAP endpoint needs a certificate from a publicly trusted CA, and the certificate must
-name the host in `base_url`. On RISE with SAP, ask SAP for one.
+Not directly. The SAP endpoint needs a certificate from a publicly trusted CA, and the certificate
+must name the host in `base_url`. The AWS for SAP MCP Server has no setting for a custom CA bundle.
+Put a public certificate on SAP, or on an SAP Web Dispatcher in front of it. On RISE with SAP, ask
+SAP for one.
 [SAP setup](../../layers/sap/sap-setup.md#4-serve-https-smicm-strust)
 
 **What does our SAP team have to set up?**
@@ -91,7 +93,10 @@ works with in its SAP access claim.
 **How do we remove it?**
 Run `./scripts/deploy.sh destroy`. Then delete what the command does not own: each SAP
 system's secret and, under `deployment.mode: production`, the data that it keeps on purpose.
-Each use case says what else it leaves behind.
+The knowledge layer keeps its certificate bucket, that bucket's access log bucket and each
+connector's secret, and its data sources stop the destroy until you turn their deletion
+protection off ([Limits](../../layers/knowledge/walkthrough.md#limits)). Each use case says
+what else it leaves behind.
 [Clean up](../PLATFORM_GUIDE.md#clean-up)
 
 **How do we remove one use case and keep the platform?**

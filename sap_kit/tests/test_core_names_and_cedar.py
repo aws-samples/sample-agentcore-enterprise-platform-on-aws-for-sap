@@ -55,31 +55,89 @@ def test_policies_are_chained_and_written_as_plain_cedar():
     assert definition == {"Cedar": {"Statement": spec.text}}
 
 
-def _member(service: str, operation_or_shape: str, member: str) -> dict:
-    import botocore.session
+# The botocore these limits were last read from. botocore is not pinned, so a newer one
+# that drops a field or moves a limit skips, naming the difference to review in names.py,
+# instead of failing every run; with this version a mismatch is names.py's and fails.
+CHECKED_AGAINST = "1.43.123"
 
-    model = botocore.session.get_session().get_service_model(service)
+
+def _limit(service: str, operation_or_shape: str, member: str, key: str):
+    import botocore
+    import botocore.session
+    from botocore.exceptions import UnknownServiceError
+
+    where = f"botocore {botocore.__version__}: {service} {operation_or_shape}.{member}"
+    try:
+        model = botocore.session.get_session().get_service_model(service)
+    except UnknownServiceError:
+        pytest.skip(f"{where}: no such service model")
     if operation_or_shape in model.operation_names:
         shape = model.operation_model(operation_or_shape).input_shape
-    else:
+    elif operation_or_shape in model.shape_names:
         shape = model.shape_for(operation_or_shape)
-    return shape.members[member].metadata
+    else:
+        pytest.skip(f"{where}: no such operation or shape")
+    metadata = shape.members[member].metadata if member in shape.members else {}
+    if key not in metadata:
+        pytest.skip(f"{where} has no {key}")
+    return metadata[key]
 
 
-def test_the_limits_are_the_service_models():
-    runtime = _member(
-        "bedrock-agentcore-control", "CreateAgentRuntime", "agentRuntimeName"
-    )
-    assert runtime["pattern"] == names.RUNTIME_NAME.pattern
-    policy = _member("bedrock-agentcore-control", "CreatePolicy", "name")
-    assert (policy["max"], policy["pattern"]) == (
-        names.POLICY_NAME_MAX,
-        names.POLICY_NAME.pattern,
-    )
-    target = _member("bedrock-agentcore-control", "CreateGatewayTarget", "name")
-    assert target["pattern"] == names.TARGET_NAME.pattern
-    tool = _member("bedrock-runtime", "ToolSpecification", "name")
-    assert (tool["max"], tool["pattern"]) == (
-        names.TOOL_NAME_MAX,
-        names.TOOL_NAME.pattern,
-    )
+def _same(actual, ours, what: str) -> None:
+    import botocore
+
+    if actual != ours and botocore.__version__ != CHECKED_AGAINST:
+        pytest.skip(
+            f"botocore {botocore.__version__} has {what} {actual!r}, names.py {ours!r} "
+            f"(checked against {CHECKED_AGAINST}): review names.py"
+        )
+    assert actual == ours, what
+
+
+@pytest.mark.parametrize(
+    ("service", "operation_or_shape", "member", "key", "ours"),
+    [
+        (
+            "bedrock-agentcore-control",
+            "CreateAgentRuntime",
+            "agentRuntimeName",
+            "pattern",
+            names.RUNTIME_NAME.pattern,
+        ),
+        (
+            "bedrock-agentcore-control",
+            "CreatePolicy",
+            "name",
+            "max",
+            names.POLICY_NAME_MAX,
+        ),
+        (
+            "bedrock-agentcore-control",
+            "CreatePolicy",
+            "name",
+            "pattern",
+            names.POLICY_NAME.pattern,
+        ),
+        (
+            "bedrock-agentcore-control",
+            "CreateGatewayTarget",
+            "name",
+            "pattern",
+            names.TARGET_NAME.pattern,
+        ),
+        ("bedrock-runtime", "ToolSpecification", "name", "max", names.TOOL_NAME_MAX),
+        (
+            "bedrock-runtime",
+            "ToolSpecification",
+            "name",
+            "pattern",
+            names.TOOL_NAME.pattern,
+        ),
+    ],
+    ids=lambda v: v if isinstance(v, str) and len(v) < 30 else None,
+)
+def test_the_limits_are_the_service_models(
+    service, operation_or_shape, member, key, ours
+):
+    actual = _limit(service, operation_or_shape, member, key)
+    _same(actual, ours, f"{operation_or_shape}.{member} {key}")

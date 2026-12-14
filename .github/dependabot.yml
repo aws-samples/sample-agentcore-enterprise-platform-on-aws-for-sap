@@ -6,6 +6,10 @@
 # invoke against a deployed runtime — before merging. Reviewers: split large
 # grouped batches by risk rather than merging them whole (see PRs #21–#23,
 # which replaced one uninstallable 25-package batch).
+#
+# Each ecosystem waits a week after a release before proposing it (cooldown), so a
+# compromised or broken version published upstream has time to be pulled first.
+# Security updates are not delayed.
 version: 2
 updates:
   - package-ecosystem: "pip"
@@ -14,6 +18,8 @@ updates:
       - "/agent-code/*"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       python-deps:
         patterns: ["*"]
@@ -33,6 +39,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -42,3 +50,5 @@ updates:
       - "/agent-code/*"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7

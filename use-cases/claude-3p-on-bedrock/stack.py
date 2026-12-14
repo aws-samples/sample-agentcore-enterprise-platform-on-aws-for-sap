@@ -34,6 +34,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import ipaddress
 import sys
 from pathlib import Path
 
@@ -58,6 +59,10 @@ from constructs import Construct
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
+# CodeBuild's image build limit, and the Provider waiter's total timeout, which
+# must cover it (the same pair as stacks/runtime_stack.py).
+BUILD_TIMEOUT_MINUTES = 30
+BUILD_WAIT_TIMEOUT_MINUTES = 35
 USE_CASE = "claude-3p-on-bedrock"
 
 # Release verification (code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
@@ -251,7 +256,7 @@ class Claude3pOnBedrockStack(cdk.Stack):
                 privileged=True,
                 compute_type=codebuild.ComputeType.SMALL,
             ),
-            timeout=cdk.Duration.minutes(30),
+            timeout=cdk.Duration.minutes(BUILD_TIMEOUT_MINUTES),
             build_spec=codebuild.BuildSpec.from_object(_buildspec()),
         )
         repo.grant_pull_push(build)
@@ -299,7 +304,7 @@ class Claude3pOnBedrockStack(cdk.Stack):
             on_event_handler=trigger,
             is_complete_handler=wait,
             query_interval=cdk.Duration.seconds(30),
-            total_timeout=cdk.Duration.minutes(35),  # the build's 30, plus queueing
+            total_timeout=cdk.Duration.minutes(BUILD_WAIT_TIMEOUT_MINUTES),
         )
         # A new logical id: CloudFormation refuses to change an existing custom
         # resource's service token. The old ImageBuild's Delete still reaches
@@ -520,6 +525,79 @@ class Claude3pOnBedrockStack(cdk.Stack):
             health_check_grace_period=cdk.Duration.seconds(120),
         )
         service.node.add_dependency(image_build)
+        # Container Insights' performance log group. ECS creates it on its first
+        # write, outside CloudFormation and with no retention, so a destroy left
+        # it behind. Existing deployments already have it, so a plain LogGroup
+        # would fail with "already exists": create it ignoring that, set the
+        # retention, and delete it on destroy unless the use case retains data.
+        cluster_name = cluster.cluster_name
+        insights_name = f"/aws/ecs/containerinsights/{cluster_name}/performance"
+        insights_arn = self.format_arn(
+            service="logs",
+            resource="log-group",
+            resource_name=insights_name,
+            arn_format=cdk.ArnFormat.COLON_RESOURCE_NAME,
+        )
+        insights_actions = ["logs:CreateLogGroup", "logs:PutRetentionPolicy"]
+        if not cfg.retain:
+            insights_actions.append("logs:DeleteLogGroup")
+
+        def insights_policy():
+            return cr.AwsCustomResourcePolicy.from_statements(
+                [
+                    iam.PolicyStatement(
+                        actions=insights_actions,
+                        resources=[insights_arn, f"{insights_arn}:*"],
+                    )
+                ]
+            )
+
+        create_call = cr.AwsSdkCall(
+            service="CloudWatchLogs",
+            action="createLogGroup",
+            parameters={"logGroupName": insights_name},
+            physical_resource_id=cr.PhysicalResourceId.of(insights_name),
+            ignore_error_codes_matching="ResourceAlreadyExistsException",
+        )
+        delete_call = (
+            None
+            if cfg.retain
+            else cr.AwsSdkCall(
+                service="CloudWatchLogs",
+                action="deleteLogGroup",
+                parameters={"logGroupName": insights_name},
+                ignore_error_codes_matching="ResourceNotFoundException",
+            )
+        )
+        insights_group = cr.AwsCustomResource(
+            self,
+            "ContainerInsightsLogGroup",
+            on_create=create_call,
+            on_update=create_call,
+            on_delete=delete_call,
+            policy=insights_policy(),
+            install_latest_aws_sdk=False,
+        )
+        retention_call = cr.AwsSdkCall(
+            service="CloudWatchLogs",
+            action="putRetentionPolicy",
+            parameters={
+                "logGroupName": insights_name,
+                "retentionInDays": cfg.log_retention_days,
+            },
+            physical_resource_id=cr.PhysicalResourceId.of(insights_name),
+        )
+        insights_retention = cr.AwsCustomResource(
+            self,
+            "ContainerInsightsRetention",
+            on_create=retention_call,
+            on_update=retention_call,
+            policy=insights_policy(),
+            install_latest_aws_sdk=False,
+        )
+        insights_retention.node.add_dependency(insights_group)
+        # The group exists, with retention, before the first task writes to it.
+        service.node.add_dependency(insights_group, insights_retention)
         # Found live: without this, CloudFormation creates the service while the
         # execution role's policy (which waits on the RDS secret) is still being
         # created, so the first tasks fail with AccessDenied on GetSecretValue.
@@ -768,14 +846,67 @@ def _adot_config(region: str) -> str:
     )
 
 
+def platform_network_errors(cfg, ctx: dict) -> list[str]:
+    """What is wrong between this use case's networks and the platform VPC (empty: fine).
+
+    Clients outside the VPC, or inside it but outside the private subnets, are fine
+    (gateway/config.py client_network_problems has the rules)."""
+    vpc = ctx.get("vpc_cidr")
+    if not vpc:
+        return []
+    net = ipaddress.ip_network(vpc)
+    errors = gc.client_network_problems(
+        cfg.client_cidrs,
+        vpc,
+        ctx.get("private_subnet_cidrs") or [],
+        ctx.get("public_subnet_cidrs") or [],
+        ctx.get("client_subnet_cidrs") or [],
+    )
+    errors += [
+        f"trusted_proxies {p} is outside the platform VPC {vpc}: remove trusted_proxies "
+        "to use the platform's private subnets"
+        for p in cfg.trusted_proxies
+        if not ipaddress.ip_network(p).subnet_of(net)
+    ]
+    return errors
+
+
 def build(app, ctx: dict, config: dict) -> None:
     """Entry point the platform calls when platform.yaml enables this use case."""
+    if "trusted_proxies" not in config and ctx.get("private_subnet_cidrs"):
+        # The internal ALB sits in the platform's private subnets, so those are the
+        # proxies whose X-Forwarded-For the gateway may trust. Derived from
+        # security.vpc_cidr, so changing the VPC range needs no second edit here.
+        config = {**config, "trusted_proxies": ctx["private_subnet_cidrs"]}
+    if ctx.get("vpc_cidr"):
+        # Before gc.load: a client in a private subnet would otherwise surface only as
+        # "client_cidrs overlaps trusted_proxies", without saying where to put it.
+        try:
+            early = gc.client_network_problems(
+                list(config.get("client_cidrs") or []),
+                ctx["vpc_cidr"],
+                ctx.get("private_subnet_cidrs") or [],
+                ctx.get("public_subnet_cidrs") or [],
+                ctx.get("client_subnet_cidrs") or [],
+            )
+        except (TypeError, ValueError):
+            early = []  # malformed CIDRs: gc.load names them
+        if early:
+            raise ValueError(
+                f"use_cases.{USE_CASE} in platform.yaml is invalid:\n"
+                + "\n".join(f"- {e}" for e in early)
+            )
     try:
         cfg = gc.load(config)
     except ValueError as e:  # pydantic.ValidationError subclasses ValueError
         raise ValueError(
             f"use_cases.{USE_CASE} in platform.yaml is invalid:\n{e}"
         ) from None
+    if errors := platform_network_errors(cfg, ctx):
+        raise ValueError(
+            f"use_cases.{USE_CASE} in platform.yaml is invalid:\n"
+            + "\n".join(f"- {e}" for e in errors)
+        )
     stack = Claude3pOnBedrockStack(
         app,
         f"{ctx['prefix']}-uc-{USE_CASE}",

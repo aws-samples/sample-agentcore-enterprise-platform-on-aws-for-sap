@@ -14,6 +14,9 @@ case's checks. It checks that:
   `deployment.mode: production`, where it fails. Any SAP read through the Gateway starts a
   session.
 - each target is READY.
+- the check's settings were last written by a stack deploy, as the execution role the deployed
+  interceptor trusts (its `CFN_EXEC_ROLE_ARN`). Otherwise the check refuses every SAP call, and
+  verify names the writer and the `rewrite` fix.
 - the Gateway's live policy engine is in `ENFORCE` whenever the check's settings say that Cedar
   enforces.
 - through the first target, the platform's own M2M (machine-to-machine) app client is refused an

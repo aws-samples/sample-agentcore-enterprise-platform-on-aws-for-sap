@@ -16,11 +16,11 @@ use_cases:
       AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by
       following your team's written procedures. An agent posts the fix in SAP when the change
       is under your limit and asks a person to approve it when it is over. Includes the
-      operator console and eight procedures for supplier invoices. For finance and SAP teams
+      Business Operations app and eight procedures for supplier invoices. For finance and SAP teams
       that clear these exceptions by hand today.
     repo: https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap
     repo_title: Business Process Agents on AWS for SAP
-    ref: v0.2.1
+    ref: v0.3.0
     docs:
       title: SAP exception handling
       entry: README.md
@@ -34,7 +34,7 @@ use_cases:
         - {title: Overview, path: README.md}
         - {title: Quickstart, path: docs/quickstart.md}
         - {title: Walkthrough, path: walkthrough.md}
-        - {title: The operator console, path: docs/console.md}
+        - {title: Business Operations app, path: docs/console.md}
         - {title: Case lifecycle, path: docs/lifecycle.md}
         - {title: Process owner guide, path: docs/for-process-owners.md}
         - {title: Packs and SOPs, path: docs/packs.md}

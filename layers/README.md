@@ -7,7 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 
 A use case may also require a **layer**. A layer is a set of shared resources that several
 use cases build on. You enable it under `layers:` in `platform.yaml`. `layers/sap/` is the
-SAP layer, and its operator commands run as `deploy.sh layer run sap <verb>`.
+SAP layer and `layers/knowledge/` is the knowledge layer. Their operator commands run as
+`deploy.sh layer run <name> <verb>`.
 
 Layers exist so that no single use case owns resources the other use cases depend on.
 When several use cases need the same resources, put them in a layer, not in the use case
@@ -48,14 +49,25 @@ A layer has the same shape as a use case:
   block is in `LAYER_CONFIG`.
 - An optional `lib/`.
 
-`layers/sap/` is the layer that ships. It contains the AWS for SAP Model Context Protocol
+Two layers ship: `layers/sap/` and `layers/knowledge/`. `layers/sap/` contains the AWS for SAP Model Context Protocol
 (MCP) Server runtimes, their `sap-<system>` Gateway targets and the check that refuses an
 SAP call no use case has claimed. Its [walkthrough](sap/walkthrough.md) shows a use case
 that makes its SAP access claim through the layer's `lib/`. [Use cases](../use-cases/README.md)
 lists the use cases in this checkout. If SAP exception handling is installed, it is the full
 worked example on this layer.
 
-![The whole architecture: the use case's poller reads SAP and makes one case per SAP document (SAP can also push events through the SAP layer's bus, which is optional), the agent runs on the platform, and every tool call passes the Gateway's checks on its way back to SAP](../docs/start/architecture/architecture.light.drawio.png)
+![Quickstart architecture: the use cases on top, the platform on Amazon Bedrock AgentCore below them, then the SAP layer and the optional knowledge layer. A use case's agent runs on Runtime and calls every tool through the Gateway, whose run checks and Policy come before the SAP access check and the AWS for SAP MCP Server. The use case's own function also reads SAP directly, and SAP can send events through the SAP layer's optional bus. The numbered steps are on the architecture page](../docs/start/architecture/architecture.light.drawio.png)
+
+`layers/knowledge/` builds managed Amazon Bedrock knowledge bases over enterprise documents
+(SharePoint and other managed connectors), one Gateway target per base, and the check that
+refuses a call no use case has claimed. Its [walkthrough](knowledge/walkthrough.md) shows a use
+case claiming a base.
+
+Both layers' checks read claims with one claim reader, which neither layer owns:
+`sap_kit/claims.py` and `sap_kit/trusted.py`. Each check's package links both files
+(`layers/sap/sap_check/` and `layers/knowledge/knowledge_check/`), so either layer works
+without the other, and a change to either file changes both checks. Run both layers' tests
+after you change one.
 
 - **Enabling one.** Add `layers: {<name>: {...}}` to `platform.yaml`. The block goes to the
   layer's `build()` unchanged, and the layer validates it. If the block is absent, there is
@@ -86,3 +98,4 @@ worked example on this layer.
 | Stack | Role |
 |---|---|
 | `layer-<name>` | Each enabled layer (`layer-sap`: the AWS for SAP MCP Server runtimes and their Gateway targets) |
+| `layer-knowledge` | The managed knowledge bases, their data sources and `kb-<base>` Gateway targets |

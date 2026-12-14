@@ -26,8 +26,8 @@ from infra_utils import log_retention
 from infra_utils.use_case_context import UseCaseContext
 from sap_kit.names import tool_name
 
-# Untracked files a lane or a test run leaves beside a Lambda source; in an asset
-# they change its hash, so every deploy republishes it unchanged.
+# Untracked files a local checkout or a test run leaves beside a Lambda source; in
+# an asset they change its hash, so every deploy republishes it unchanged.
 ASSET_EXCLUDE = [
     "__pycache__",
     "*.pyc",

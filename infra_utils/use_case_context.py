@@ -50,12 +50,26 @@ class UseCaseContext:
     # network_mode, subnet_ids and security_group_ids when the runtimes run in the
     # platform's VPC; empty otherwise.
     network: dict[str, Any] = field(default_factory=dict)
+    # The platform VPC's range and the subnets the networking stack carves from it,
+    # for a use case that opens a path to the VPC or trusts its subnets. Empty without
+    # a networking stack; an imported VPC gives only its range.
+    vpc_cidr: str = ""
+    private_subnet_cidrs: tuple[str, ...] = ()
+    public_subnet_cidrs: tuple[str, ...] = ()
+    client_subnet_cidrs: tuple[str, ...] = ()
 
     def __getitem__(self, key: str) -> Any:
         """Read-only mapping access, for use cases written for interface 2's dict."""
         if key in ("prefix", "ssm_prefix") or key in {f.name for f in fields(self)}:
             return getattr(self, key)
         raise KeyError(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """``dict.get`` for the same keys as ``ctx[key]``."""
+        try:
+            return self[key]
+        except KeyError:
+            return default
 
     @property
     def prefix(self) -> str:

@@ -49,11 +49,6 @@ INTERCEPTOR_SRC = Path(__file__).resolve().parents[1] / "tools" / "people_interc
 #: their next access token, and a sign-out ends their refresh token at once.
 ACCESS_MINUTES = 15
 REFRESH_HOURS = 8
-#: Where the interceptor reads the caller's claims. None: it verifies the bearer token
-#: from the request headers itself. A dotted path into the interceptor's event (never
-#: under `body` or `headers`): the claims the Gateway validated, and no headers are
-#: passed. Which the Gateway offers is a live test (design, open question 1).
-CLAIMS_PATH: str | None = None
 #: The scope on the resource server named the Gateway's URL.
 SCOPE = "people"
 METRIC_NAMESPACE_SUFFIX = "people-gateway"
@@ -141,11 +136,10 @@ class PeopleGatewayStack(cdk.Stack):
         kms_key_arn: str = "",
         log_retention_days: int = 30,
         retain_data: bool = False,
-        claims_path: str | None = CLAIMS_PATH,
         # gateway.people.issuer, as PeopleIssuer.model_dump(by_alias=True), or None.
         issuer: dict | None = None,
         # identity.group_map merged over the enabled use cases: an issuer's group
-        # claim values become these groups, as the pool's hook maps a console token's.
+        # claim values become these groups, as the pool's hook maps an app sign-in token's.
         group_map: dict[str, list[str]] | None = None,
         **kwargs,
     ):
@@ -157,8 +151,6 @@ class PeopleGatewayStack(cdk.Stack):
         from_pool = bool(issuer) and issuer["groups"]["from"] == "pool"
         if (remote_clients or from_pool) and not user_pool_id:
             raise ValueError("the people Gateway needs the user pool id")
-        if claims_path and {"body", "headers"} & set(claims_path.split(".")):
-            raise ValueError("claims_path may not name a part the client writes")
         prefix = f"{project_name}-{environment}"
         name = f"{prefix}-people-gateway"
         base = f"/{project_name}/{environment}/people-gateway"
@@ -295,8 +287,6 @@ class PeopleGatewayStack(cdk.Stack):
                 "ALLOWED_CLIENTS": cdk.Fn.join(",", list(clients.values())),
                 "CLIENT_NAMES": ",".join(clients),
             }
-        if claims_path:
-            env["CLAIMS_PATH"] = claims_path
         log_group = log_retention.log_group(
             self, "PeopleInterceptorLogs", log_retention_days, retain_data
         )
@@ -353,8 +343,8 @@ class PeopleGatewayStack(cdk.Stack):
                         )
                     ),
                     input_configuration=agentcore.CfnGateway.InterceptorInputConfigurationProperty(
-                        # The token, unless the claims come in the Gateway's input.
-                        pass_request_headers=not claims_path,
+                        # The token, which the interceptor verifies again.
+                        pass_request_headers=True,
                     ),
                 )
             ],

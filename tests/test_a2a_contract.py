@@ -8,14 +8,22 @@ routes A2A traffic to JSON-RPC on port 9000. Stacks deployed clean, container
 logs were clean, and every invoke returned HTTP 424 — for as long as the A2A
 runtimes had existed, because module 8's verify only read an SSM parameter.
 
-Static guards (the CI test job has no strands/aws_cdk), in the style of
-test_agent_identity.py.
+The test environment has no strands, so the serve helper runs against stand-ins
+for it and uvicorn; the images' build is read off a synth, and their Dockerfiles
+and requirements are read as the artifacts they are.
 """
 
+import asyncio
+import importlib.util
+import io
+import json
 import re
+import sys
+import types
 from pathlib import Path
 
 import pytest
+from app_synth import synth_app
 
 REPO = Path(__file__).resolve().parents[1]
 A2A_AGENTS = ("code-agent", "research-agent")
@@ -30,32 +38,59 @@ def _dockerfile(name: str) -> str:
     return (REPO / "agent-code" / name / "Dockerfile").read_text()
 
 
-def test_the_serve_helper_pins_the_contract_port():
-    src = SERVE_HELPER.read_text()
-    assert "A2A_PORT = 9000" in src, "the contract fixes the port at 9000"
-    assert 'A2A_HOST = "0.0.0.0"' in src
+@pytest.fixture
+def served(monkeypatch):
+    """serve_a2a run against stand-ins: the A2A server's arguments, the routes it
+    added to the app, and where uvicorn was told to listen."""
+    seen = {"routes": {}}
+
+    class App:
+        def get(self, path):
+            def register(handler):
+                seen["routes"][path] = handler
+                return handler
+
+            return register
+
+    class A2AServer:
+        def __init__(self, **kwargs):
+            seen["server"] = kwargs
+
+        def to_fastapi_app(self):
+            return App()
+
+    a2a = types.ModuleType("strands.multiagent.a2a")
+    a2a.A2AServer = A2AServer
+    strands = types.ModuleType("strands")
+    strands.Agent = object
+    uvicorn = types.ModuleType("uvicorn")
+    uvicorn.run = lambda app, host, port: seen.update(listen=(host, port))
+    for name, module in {
+        "strands": strands,
+        "strands.multiagent": types.ModuleType("strands.multiagent"),
+        "strands.multiagent.a2a": a2a,
+        "uvicorn": uvicorn,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("a2a_serve_probe", SERVE_HELPER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.serve_a2a(types.SimpleNamespace(name="probe"))
+    return seen
 
 
-def test_the_serve_helper_adds_the_required_ping_endpoint():
-    """Strands' A2AServer provides / and the agent card but NOT /ping."""
-    src = SERVE_HELPER.read_text()
-    assert '@app.get("/ping")' in src
-    assert '"status": "Healthy"' in src
+def test_the_serve_helper_listens_on_the_contract_port_at_the_root(served):
+    assert served["listen"] == ("0.0.0.0", 9000)  # nosec B104 — the contract's
+    assert served["server"]["port"] == 9000
+    assert served["server"]["serve_at_root"] is True
 
 
-def test_ping_does_not_advance_a_timestamp():
-    """A ping whose time_of_last_update moves every call reads as a continuous
-    status change: the idle timeout never fires, sessions run to MaxLifetime,
-    and the account's session quota drains. The field is optional — omit it."""
-    src = SERVE_HELPER.read_text()
-    ping_body = src.split('@app.get("/ping")', 1)[1]
-    # Only the executable return statements matter — the docstring is allowed
-    # (and expected) to explain the field we are deliberately not sending.
-    returns = [
-        line for line in ping_body.splitlines() if line.strip().startswith("return")
-    ]
-    assert returns, "the ping handler must return something"
-    assert not any("time_of_last_update" in line for line in returns)
+def test_ping_is_healthy_and_does_not_advance_a_timestamp(served):
+    """Strands' A2AServer provides / and the agent card but NOT /ping. A ping whose
+    time_of_last_update moves every call reads as a continuous status change: the
+    idle timeout never fires, sessions run to MaxLifetime, and the account's
+    session quota drains. The field is optional — omit it."""
+    assert asyncio.run(served["routes"]["/ping"]()) == {"status": "Healthy"}
 
 
 @pytest.mark.parametrize("name", A2A_AGENTS)
@@ -66,14 +101,6 @@ def test_a2a_agents_serve_a2a_not_http(name):
         f"{name} uses BedrockAgentCoreApp — that is the HTTP contract on port "
         "8080, and AgentCore will return 424 for every A2A invoke"
     )
-
-
-@pytest.mark.parametrize("name", A2A_AGENTS)
-def test_a2a_agents_advertise_name_and_description(name):
-    """Both land on the agent card that other agents discover."""
-    src = _agent_src(name)
-    assert re.search(r"name=\"[a-z_]+\"", src), f"{name}: agent needs a name"
-    assert "description=" in src, f"{name}: agent needs a description"
 
 
 @pytest.mark.parametrize("name", A2A_AGENTS)
@@ -103,9 +130,11 @@ def test_a2a_requirements_include_the_a2a_extra(name):
 
 def test_app_builds_both_a2a_agents_from_the_shared_context():
     """Both need shared/, so their build context is agent-code/ with a pattern."""
-    src = (REPO / "app.py").read_text()
+    result, out = synth_app(REPO / "no-such-platform.yaml")
+    assert result.returncode == 0, result.stderr[-2000:]
     for name in A2A_AGENTS:
-        assert f'dockerfile_pattern="{name}"' in src, (
+        (template,) = out.glob(f"*-runtime-{name}.template.json")
+        assert f"-f {name}/Dockerfile" in template.read_text(), (
             f"{name} must build from the agent-code context to get shared/"
         )
 
@@ -122,7 +151,29 @@ def test_module_8_verify_actually_invokes():
     )
 
 
-def test_invoke_script_supports_a2a():
-    src = (REPO / "scripts" / "invoke.py").read_text()
-    assert '"--a2a"' in src
-    assert '"message/send"' in src, "A2A invokes are JSON-RPC message/send"
+def test_invoke_sends_an_a2a_runtime_json_rpc_message_send(monkeypatch):
+    """A2A runtimes speak JSON-RPC message/send, not {"prompt": ...}."""
+    sys.path.insert(0, str(REPO / "scripts"))
+    import invoke
+
+    sent = {}
+    reply = {
+        "jsonrpc": "2.0",
+        "id": "1",
+        "result": {"artifacts": [{"parts": [{"kind": "text", "text": "done"}]}]},
+    }
+
+    class Client:
+        def invoke_agent_runtime(self, **kwargs):
+            sent.update(kwargs)
+            return {"response": io.BytesIO(json.dumps(reply).encode())}
+
+    boto3 = types.SimpleNamespace(client=lambda service, region_name: Client())
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+    out = invoke.invoke_a2a(
+        "hi", "s" * 33, "code-agent", runtime_arn="arn:runtime", region="us-east-1"
+    )
+    envelope = json.loads(sent["payload"])
+    assert envelope["method"] == "message/send"
+    assert envelope["params"]["message"]["parts"] == [{"kind": "text", "text": "hi"}]
+    assert out == "AGENT TEXT: done"

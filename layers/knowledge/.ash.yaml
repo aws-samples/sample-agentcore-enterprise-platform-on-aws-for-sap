@@ -1,0 +1,36 @@
+# ASH suppressions for this layer's own files and its stack's template. The rule for a
+# suppression is the root .ash.yaml's; scripts/check-security.sh merges this file in.
+global_settings:
+  suppressions:
+  - rule_id: SECRET-SECRET-KEYWORD
+    path: layers/knowledge/fixtures/contract/knowledge-layer-production.yaml
+    reason: 'Contract fixture: client_secret_name and the connector secret_name are Secrets Manager NAMEs (agentcore/idp-client-secret, kb/sharepoint), not values.'
+    expiration: '2027-11-01'
+  - rule_id: SECRET-SECRET-KEYWORD
+    path: layers/knowledge/fixtures/contract/knowledge-layer.yaml
+    reason: 'Contract fixture: the connector secret_name is a Secrets Manager NAME (kb/sharepoint), not a value.'
+    expiration: '2027-11-01'
+  - rule_id: SECRET-SECRET-KEYWORD
+    path: layers/knowledge/tests/test_knowledge_layer.py
+    reason: 'Unit test: secret_name values are Secrets Manager NAMEs (kb/sharepoint, kb/c) and secretArn/secret_arn are placeholders (arn:x, arn:s) in in-memory configs; nothing authenticates.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W35
+    path: '*-layer-knowledge.template.json'
+    reason: "CertAccessLogs is the certificate bucket's server access log sink (threat model KB-05). Logging the sink to itself would loop, and to a third bucket only moves the question; reading it is an IAM grant and it blocks public access and requires TLS."
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_18
+    path: '*-layer-knowledge.template.json'
+    reason: "CertAccessLogs is the certificate bucket's server access log sink (threat model KB-05). Logging the sink to itself would loop, and to a third bucket only moves the question; reading it is an IAM grant and it blocks public access and requires TLS."
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_21
+    path: '*-layer-knowledge.template.json'
+    reason: "CertAccessLogs holds S3 server access logs, which S3 only ever appends as new objects and which expire after observability.log_retention_days. Versioning would only keep the expired copies; the certificate bucket itself is versioned (KB-05)."
+    expiration: '2027-11-01'
+  - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+    path: '*-layer-knowledge.template.json'
+    reason: "Synthesized template. The high-entropy hits are CDK-generated logical ids of SSM parameter references (SsmParameterValue...gateway...), names, not values. The keyword, AWS-key, private-key and JWT detectors still run on this file."
+    expiration: '2027-11-01'
+  - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+    path: '*-layer-knowledge.template.json'
+    reason: "Synthesized template. Any hex hit is a CDK hash suffix or asset key, which changes with the source, so whether one crosses the threshold changes too. The keyword, AWS-key, private-key and JWT detectors still run on this file."
+    expiration: '2027-11-01'

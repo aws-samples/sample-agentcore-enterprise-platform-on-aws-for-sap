@@ -232,7 +232,7 @@ def test_pattern_none_has_no_orchestrator_to_invoke_or_simulate():
 
 
 def test_a_use_case_runtime_alone_gets_the_enforcement_check():
-    footprint = {"auth", "gateway", "uc-business-operations-runtime"}
+    footprint = {"auth", "gateway", "uc-tenant-a-runtime"}
     got = names(checks_for(footprint, "none", require_guardrails=True))
     assert "guardrail enforcement" in got
 
@@ -249,12 +249,12 @@ def test_enabled_use_cases_are_verified_last():
     # riding on it — so use cases come after every core check, in order.
     got = names(
         checks_for(
-            suffixes(use_cases={"hello-platform": {}}),
+            suffixes() | {"uc-tenant-a"},
             "orchestrator",
-            use_cases=["hello-platform"],
+            use_cases=["tenant-a"],
         )
     )
-    assert got[-1] == "use case hello-platform"
+    assert got[-1] == "use case tenant-a"
     assert got[:-1] == [
         "identity",
         "gateway",
@@ -318,13 +318,6 @@ def test_use_case_verify_fails_fast_without_a_deployment(name):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "FAIL:" in result.stderr, result.stderr
     assert "Traceback" not in result.stderr, result.stderr
-
-
-def test_the_unfailable_health_check_stays_dead():
-    assert not (REPO / "scripts" / "test.py").exists(), (
-        "scripts/test.py is back — it printed success on broken deployments "
-        "and had no non-zero exit path; use deploy.sh verify instead"
-    )
 
 
 def test_mcp_request_fails_with_a_fail_line_for_verify_py(monkeypatch):

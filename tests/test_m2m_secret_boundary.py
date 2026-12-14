@@ -1,6 +1,9 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The generated Cognito M2M secret must not cross a stack output boundary."""
+"""The generated Cognito M2M secret must not cross a stack output boundary.
+
+deploy.sh's migration off the old export, the client rotation, its guards and the
+export's allow-list run against a stub AWS CLI in scripts/check-deploy-config.sh."""
 
 from __future__ import annotations
 
@@ -8,6 +11,9 @@ import json
 from pathlib import Path
 
 import aws_cdk as cdk
+import pytest
+import yaml
+from app_synth import synth_app
 
 from stacks.auth_stack import AuthStack
 from stacks.identity_stack import IdentityStack
@@ -120,134 +126,59 @@ def test_compatibility_synthesis_keeps_old_and_new_m2m_clients(tmp_path):
     assert "test-platform-test-m2m-client" in client_names
 
 
-def test_deploy_script_orders_and_scopes_legacy_migration():
-    script = (Path(__file__).parents[1] / "scripts" / "deploy.sh").read_text()
+# A brokered federation whose workload side is the synth's account (111111111111).
+FEDERATED_WORKLOAD = {
+    "deployment": {
+        "strategy": "federated",
+        "platform_account": "000000000000",
+        "workload_accounts": ["111111111111"],
+        "federation": {
+            "gateway_url": "https://gw.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp",
+            "issuer_url": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_pool",
+            "m2m_client_id": "current-client",
+            "m2m_client_secret_name": "agentcore/platform-m2m",
+        },
+    }
+}
 
-    assert 'if [ "${IDP_MODE:-brokered}" != "brokered" ]; then' in script
-    assert script.index("Migration 1/3") < script.index("Migration 2/3")
-    assert script.index("Migration 2/3") < script.index("Migration 3/3")
-    assert "-c retain_legacy_m2m_export=true" in script
-    assert "| redact_legacy_m2m_output" in script
-    for phase in range(1, 7):
-        assert f"Rotation {phase}/6" in script
-    assert "retired_m2m_client_id=" in script
-    assert "-c transition_m2m_consumers=true" in script
-    assert script.index("Rotation 1/6") < script.index("Rotation 2/6")
-    assert script.index("Rotation 2/6") < script.index("Rotation 3/6")
-    rotation_1 = script.split("Rotation 1/6", 1)[1].split("Rotation 2/6", 1)[0]
-    rotation_2 = script.split("Rotation 2/6", 1)[1].split("Rotation 3/6", 1)[0]
-    rotation_3 = script.split("Rotation 3/6", 1)[1].split("Rotation 4/6", 1)[0]
-    rotation_5 = script.split("Rotation 5/6", 1)[1]
-    assert "retired_m2m_client_id=" in rotation_1
-    assert '"${PREFIX}-identity"' not in rotation_1
-    assert "retain_legacy_m2m_client=true" in rotation_2
-    assert '"${PREFIX}-identity"' in rotation_3
-    assert "transition_m2m_consumers=true" in rotation_3
-    assert rotation_5.index('put-parameter --name "$retired_id_parameter"') < (
-        rotation_5.index('npx cdk deploy "${PREFIX}-auth"')
+
+def _allowed_clients(config: dict, context: dict) -> dict[str, list]:
+    """Each authorizer's AllowedClients, by stack, synthesized with `context`."""
+    result, out = synth_app(
+        yaml.safe_dump(config),
+        env={
+            "CDK_CONTEXT_JSON": json.dumps({"aws:cdk:bundling-stacks": [], **context})
+        },
     )
-    assert "drain_seconds=3900" in script
-    assert 'if [ "$now" -lt "$not_before" ]' in script
-    assert "M2M_ROTATION_CONTEXT_ARGS=(" in script
-    assert script.count("m2m-retired-client-id") >= 2
-    assert "read_optional_rotation_parameter" in script
-    assert "aws ssm get-parameters" in script
-    assert "!contains(OutputKey, 'UserPoolM2MClientV2')" in script
-    assert "Could not clear M2M rotation checkpoints for direct mode." in script
-    assert 'DEPLOYMENT_STRATEGY:-centralized}" = "federated"' in script
-    assert "FEDERATED_M2M_CONSUMERS_UPDATED" in script
-    assert "M2MClientIdV2Export and M2MClientSecretNameV2Export" in script
-    gate = script.index(
-        'log_error "Federated M2M rotation now requires a coordinated workload update."'
-    )
-    pre_stage = script.index(
-        "Federated rotation preparation: allow both clients on platform authorizers"
-    )
-    assert pre_stage < gate
-    assert "acquire_m2m_deployment_lock" in script
-    assert "--no-overwrite" in script
-    assert "release_m2m_deployment_lock" in script
-    assert "Removing an expired deployment lock" not in script
-    assert "must review and delete" in script
+    assert result.returncode == 0, result.stderr[-2000:]
+    found = {}
+    for path in out.glob("*.template.json"):
+        for r in json.loads(path.read_text())["Resources"].values():
+            jwt = (
+                r.get("Properties", {})
+                .get("AuthorizerConfiguration", {})
+                .get("CustomJWTAuthorizer", {})
+            )
+            if "AllowedClients" in jwt:
+                found[path.name] = jwt["AllowedClients"]
+    return found
 
 
-def test_migration_requires_safe_v2_exports_after_partial_rollback():
-    script = (Path(__file__).parents[1] / "scripts" / "deploy.sh").read_text()
-    migration = script.split("migrate_legacy_m2m_secret_export() {", 1)[1].split(
-        "rotate_legacy_m2m_client() {", 1
-    )[0]
-
-    assert "replacement_export_count" in migration
-    assert "'${PREFIX}:auth:m2m-client-id-v2'" in migration
-    assert "'${PREFIX}:auth:m2m-client-secret-name-v2'" in migration
-    assert (
-        '[ "$legacy_count" = "0" ] && [ "$replacement_export_count" = "2" ]'
-        in migration
-    )
-    assert "its M2M migration state could not be read" in migration
+@pytest.mark.parametrize(
+    "config", [FEDERATED_WORKLOAD, {}], ids=["workload", "centralized"]
+)
+def test_a_retired_client_id_stays_allowed_while_it_drains(config):
+    draining = _allowed_clients(config, {"retired_m2m_client_id": "previous-client"})
+    assert draining
+    for clients in draining.values():
+        assert "previous-client" in clients
+    for clients in _allowed_clients(config, {}).values():
+        assert "previous-client" not in clients
 
 
-def test_federated_workloads_can_drain_the_previous_client_id():
+def test_docs_never_deploy_a_platform_stack_with_cdk_directly():
+    # A bare `cdk deploy <stack>` skips deploy.sh's upgrade guards (the M2M secret
+    # migration and rotation), so no page may tell an operator to run one.
     root = Path(__file__).parents[1]
-    app = (root / "app.py").read_text()
-    multi_account = (root / "docs" / "MULTI_ACCOUNT.md").read_text()
-    workload_wiring = app.split("if is_fed_workload:", 1)[1].split(
-        "# Omitted when empty",
-        1,
-    )[0]
-
-    deploy = (root / "scripts" / "deploy.sh").read_text()
-    assert "retired_m2m_client_id=${FEDERATED_RETIRED_M2M_CLIENT_ID}" in deploy
-    assert "elif retired_m2m_client_id:" in workload_wiring
-    assert "allowed_clients.append(retired_m2m_client_id)" in workload_wiring
-    assert "FEDERATED_RETIRED_M2M_CLIENT_ID=<previous-client-id>" in multi_account
-    assert "without `FEDERATED_RETIRED_M2M_CLIENT_ID`" in multi_account
-
-
-def test_live_update_docs_use_the_upgrade_aware_entry_point():
-    root = Path(__file__).parents[1]
-    readme = (root / "docs" / "PLATFORM_GUIDE.md").read_text()
-    security = (root / "docs" / "SECURITY_CONTROLS.md").read_text()
-    testing = (root / "docs" / "TESTING.md").read_text()
-
-    assert "Direct `cdk deploy` is supported only for disposable test stacks" in (
-        " ".join(readme.split())
-    )
-    app = (root / "app.py").read_text()
-    assert "cdk deploy agentcore-" not in app
-    assert "cdk deploy --all" not in app
-    assert "cdk deploy -c" not in app
-    assert "cdk deploy agentcore-workshop-dev-gateway" not in security
-    assert "cdk deploy agentcore-workshop-dev-gateway" not in testing
-
-
-def test_export_and_summary_reuse_dashboard_public_allowlist():
-    root = Path(__file__).parents[1]
-    script = (root / "scripts" / "deploy.sh").read_text()
-    gitignore = (root / ".gitignore").read_text()
-    export_body = script.split("export_artifacts() {", 1)[1].split(
-        "# ═══════════════════════════════════════════════════════════════\n# Main",
-        1,
-    )[0]
-    summary_body = script.split("print_summary() {", 1)[1].split("\n}", 1)[0]
-
-    assert "sanitize_public_metadata ssm" in export_body
-    assert "sanitize_public_metadata stack-export" in export_body
-    assert "sanitize_public_metadata stack" in summary_body
-    assert "acquire_m2m_deployment_lock" in export_body
-    assert "release_m2m_deployment_lock" in export_body
-    assert "os.chmod(temporary, 0o600)" in export_body
-    assert "workshop-outputs-*.json" in gitignore
-
-
-def test_every_targeted_deploy_runs_upgrade_guards_before_its_stack_loop():
-    script = (Path(__file__).parents[1] / "scripts" / "deploy.sh").read_text()
-    body = script.split("deploy_stacks() {", 1)[1].split("\n}", 1)[0]
-
-    loop_at = body.index('for stack in "$@"; do')
-    for guard in (
-        "switch_issuer_consumers_first",
-        "migrate_legacy_m2m_secret_export",
-        "rotate_legacy_m2m_client",
-    ):
-        assert body.index(guard) < loop_at
+    for page in sorted((root / "docs").rglob("*.md")):
+        assert "cdk deploy agentcore-" not in page.read_text(), page.name

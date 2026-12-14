@@ -1,0 +1,14 @@
+/* Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ * SPDX-License-Identifier: Apache-2.0 */
+
+/*
+ * The app's own styles. The shared tokens are the shared app kit's
+ * (@sap-kit/app/styles/tokens.css); add only what is this app's own.
+ */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@import "@sap-kit/app/styles/tokens.css";
+@source "../../node_modules/@sap-kit/app";

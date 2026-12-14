@@ -6,7 +6,8 @@
 # A suppression is scoped to the one file the finding was read in (never a glob
 # over a language or a directory), its reason names the control that makes the
 # finding safe in that file, and it carries an expiration, which is a re-review
-# date. Never blanket-suppress a rule. A template's path is the one exception to an
+# date. ASH (3.2.2) drops a suppression past its expiration without saying so, so its
+# finding is actionable again and fails the scan from that day: re-review before then. Never blanket-suppress a rule. A template's path is the one exception to an
 # exact path: `*-<stack>.template.json` names one stack's template whatever the
 # project and environment, because the synth directory is a temporary one. A
 # suppressed finding is invisible, so the only way to learn whether an entry still
@@ -31,10 +32,6 @@ global_settings:
     # Every entry below was classified from a full local run (ASH 3.2.2, --mode
     # local). Entries sharing a reason do so through a YAML anchor, but each is
     # still one finding in one file.
-    - rule_id: "GHSA-ghv9-86vm-4v8m"
-      path: "node_modules/cross-spawn/package.json"
-      reason: "cross-spawn 7.0.6 in sap_kit's console template lockfile (npm-audit reports it at this path). The advisory is command injection on Windows when spawning batch files; here it runs only on a developer's machine under eslint and the shadcn CLI, with the developer's own arguments, and is not in the console bundle. The fix, 7.1.x, is younger than the 7-day npm min-release-age; bump it then."
-      expiration: "2026-12-08"
     - rule_id: "B108"
       path: "tests/test_usecase_scaffold.py"
       reason: "\"/tmp\" is only the fallback value of HOME in a scrubbed subprocess environment; the test creates no file there."
@@ -79,6 +76,10 @@ global_settings:
       path: "tools/egress_interceptor/handler.py"
       reason: "The module name comes from INTERCEPTOR_EXTENSIONS, set at synth from platform.yaml's validated gateway.interceptor_extensions, and is confined to the bundled `extensions.` package; no request data reaches it."
       expiration: "2027-11-01"
+    - rule_id: "python.lang.security.audit.non-literal-import.non-literal-import"
+      path: "sap_kit/webapp_api.py"
+      reason: "The module name is the function's RUN_HOOKS environment variable, which the use case's construct sets at synth; no request data reaches it. A name that will not import raises, so the check that needs the hook refuses."
+      expiration: "2027-11-01"
     - rule_id: "SECRET-BASE64-HIGH-ENTROPY-STRING"
       path: "scripts/check-deploy-config.sh"
       reason: "Offline deploy.sh test harness: the values are stub secret names and filler strings (\"rotated-value\", \"n-sekret\", \"seeded-secret-that-must-not-reach-logs\") that it asserts never reach logs. The AWS CLI is stubbed; nothing authenticates."
@@ -104,6 +105,10 @@ global_settings:
       reason: "`client_secret_name` is the Secrets Manager NAME placeholder the schema requires; the value never goes in this file (identity.client_secret_name)."
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/templates/sap-use-case/.cdk-nag.yaml"
+      reason: "A cdk-nag applies_to entry: the ARN pattern of the AgentCore identity's OAuth credentials that the runtime role may read. A resource pattern, not a value."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
       path: "tests/test_preflight.py"
       reason: "Unit test of doctor's secret discovery: `delegating_secret_name` and the other `*_secret_name` keys hold fake Secrets Manager NAMES (\"lab/d\") that the test asserts doctor finds; no value, and the AWS runner is a fake."
       expiration: "2027-11-01"
@@ -124,8 +129,8 @@ global_settings:
       reason: "Contract fixture: client_secret_name holds a Secrets Manager NAME (agentcore/idp-client-secret), not a value."
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
-      path: "tests/fixtures/contract/hello-sap.yaml"
-      reason: "Contract fixture: the SAP system's secret_name holds a Secrets Manager NAME (sap/s4), not a value."
+      path: "tests/fixtures/contract/production-direct.yaml"
+      reason: "Contract fixture: client_secret_name holds a Secrets Manager NAME (agentcore/idp-client-secret), not a value."
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
       path: "tests/test_usecase_add.py"
@@ -136,8 +141,8 @@ global_settings:
       reason: "Template of a new SAP use case's test: the system's secret_name holds the Secrets Manager NAME placeholder \"sap/s4\"; no value."
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
-      path: "sap_kit/tests/test_console_template.py"
-      reason: "Unit test of the SAP console template: the system's secret_name holds the Secrets Manager NAME placeholder \"sap/s4\" in an in-memory synth config; no value, nothing authenticates."
+      path: "sap_kit/tests/test_webapp_template.py"
+      reason: "Unit test of the SAP use-case template's app part: the system's secret_name holds the Secrets Manager NAME placeholder \"sap/s4\" in an in-memory synth config; no value, nothing authenticates."
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
       path: "tests/test_adapter.py"
@@ -195,14 +200,10 @@ global_settings:
       path: "tests/test_use_case_gateway_clients.py"
       reason: "Unit test: client_secret_name holds a stub NAME."
       expiration: "2027-11-01"
-    - rule_id: "package_managers.dependabot.dependabot-missing-cooldown.dependabot-missing-cooldown"
-      path: ".github/dependabot.yml"
-      reason: &dependabot "Upstream-owned Dependabot config. Its header states the control: dependency PRs are never auto-merged and agent-framework bumps are verified by hand (arm64 build, import, live invoke) before merge, so a freshly published package cannot land unreviewed."
-      expiration: "2027-02-01"
     - rule_id: "html.security.audit.missing-integrity.missing-integrity"
       path: "docs/index.html"
-      reason: &sri "docsify documentation page: static, no sign-in, no session, no credential or API call, served only as a docs viewer. The CDN URLs are pinned to a major version, not a hash, so SRI would break on every patch release. Re-review if the page ever gains authenticated content."
-      expiration: "2027-02-01"
+      reason: &sri "ACCEPTED: docsify documentation page, static, with no sign-in, session, credential or API call; it only renders the docs. Its eight jsDelivr scripts and its jsDelivr stylesheet are pinned to a major version, so an integrity hash would break on every patch release, and the Google Fonts stylesheet varies by browser, so it cannot carry one. Re-checked 2026-12-10: still no integrity attribute and still no authenticated content. Re-review if the page ever gains any."
+      expiration: "2027-05-01"
     # The SAP layer and sap_kit: detect-secrets. Every hit was read; none is a credential.
     - rule_id: "SECRET-SECRET-KEYWORD"
       path: "layers/sap/stack.py"
@@ -214,6 +215,10 @@ global_settings:
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
       path: "sap_kit/tests/test_sap_use_case_template.py"
+      reason: *bonames
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_webapp_template.py"
       reason: *bonames
       expiration: "2027-11-01"
     - rule_id: "SECRET-SECRET-KEYWORD"
@@ -475,6 +480,10 @@ global_settings:
       reason: *tplentropy
       expiration: "2027-11-01"
     - rule_id: "SECRET-HEX-HIGH-ENTROPY-STRING"
+      path: "*-uc-hello-sap.template.json"
+      reason: *tplentropy
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-HEX-HIGH-ENTROPY-STRING"
       path: "*-networking.template.json"
       reason: *tplentropy
       expiration: "2027-11-01"
@@ -504,8 +513,8 @@ global_settings:
       expiration: "2027-11-01"
     - rule_id: "CFN_NAG_W12"
       path: "*-runtime-orchestrator.template.json"
-      reason: &cfnstarrt "cfn-nag W12 flags a statement on Resource \"*\". In this runtime role that is the AgentCore data-plane statement (InvokeGateway, Memory events, browser sessions) and X-Ray, ECR-token and namespaced PutMetricData. ACCEPTED: the AgentCore actions take ARNs this stack does not know at synth; the Gateway still needs a JWT and Memory is partitioned by actor id. Pinned by cdk-nag star_actions (AwsSolutions-IAM5) with the same expiry, so a new action on * fails CI."
-      expiration: "2027-02-01"
+      reason: &cfnstarrt "cfn-nag W12 flags a statement on Resource \"*\". In this runtime role that is the AgentCoreAccess statement (InvokeGateway, GetGateway, ListGateways and the three browser-session actions) and X-Ray, ECR-token and namespaced PutMetricData; Memory events and records are on this deployment's Memory ARN. ACCEPTED: the Gateway and browser actions take ARNs this stack does not read at synth, and scoping them needs a live check of every Gateway and browser path; the Gateway still needs a JWT. Re-checked 2026-12-10 on the production fixture's template (cfn-nag 0.8: W12 on RuntimeRoleDefaultPolicy). Pinned by cdk-nag star_actions (AwsSolutions-IAM5) with the same expiry, so a new action on * fails CI."
+      expiration: "2027-05-01"
     - rule_id: "CFN_NAG_W28"
       path: "*-gateway.template.json"
       reason: &cfnnames "Explicit names are deliberate: roles, ECR repositories, security groups and alarms are named <project>-<environment>-... so operators, verify scripts, IAM and SCP conditions and other stacks can find them. cfn-nag W28 warns that a change requiring replacement then fails to deploy; CloudFormation reports that as a failed update and rolls back. No security property depends on it."
@@ -574,6 +583,10 @@ global_settings:
       path: "*-runtime-orchestrator.template.json"
       reason: *cfnspcm
       expiration: "2027-11-01"
+    - rule_id: "CFN_NAG_W76"
+      path: "*-gateway.template.json"
+      reason: "cfn-nag W76 scores policy complexity (SPCM above 25), not breadth. The Gateway role's policy crosses 25 under identity.mode direct, which adds its token-exchange statements: each statement names its resources by ARN (the tool functions by this deployment's prefix, the interceptor, the policy engine, the workload identities and credential providers, the platform key under a CreateGrant condition), and its wildcards are pinned by the cdk-nag IAM5 gate."
+      expiration: "2027-11-01"
     - rule_id: "CFN_NAG_W77"
       path: "*-auth.template.json"
       reason: *tplsecretkey
@@ -645,4 +658,45 @@ global_settings:
     - rule_id: "CFN_NAG_W92"
       path: "*-runtime-orchestrator.template.json"
       reason: *tplconc
+      expiration: "2027-11-01"
+    # Source files added after the template entries above.
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "tests/test_usecase_enable.py"
+      reason: "Unit test: each secret_name is a Secrets Manager NAME placeholder (mine/demo/s4 and the like) in an in-memory config; no value, nothing authenticates."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "tests/test_m2m_secret_boundary.py"
+      reason: "Unit test: m2m_client_secret_name is a Secrets Manager NAME (agentcore/platform-m2m), not a value."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-BASE64-HIGH-ENTROPY-STRING"
+      path: "tests/test_platform_config.py"
+      reason: "Unit test: the string is the literal output line PLATFORM_REGION=eu-central-1, not a credential."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_runtime_session.py"
+      reason: "Unit test: SECRET is a made-up signing value for an in-memory call and DELEGATING_SECRET_ARN a placeholder ARN in account 1; nothing authenticates."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_approvals_api.py"
+      reason: "Unit test: secret_sha256 is a stub string in an in-memory table, not a hash of any real secret."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_webapp_runs.py"
+      reason: "Unit test: SECRET_NAME is a Secrets Manager NAME (probe/delegating), not a value."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_approvals.py"
+      reason: "Unit test: secret_name is a Secrets Manager NAME placeholder (x/sap/s4), not a value."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_approvals_template.py"
+      reason: "Unit test: secret_name is a Secrets Manager NAME placeholder (sap/s4), not a value."
+      expiration: "2027-11-01"
+    - rule_id: "SECRET-SECRET-KEYWORD"
+      path: "sap_kit/tests/test_approvals_check.py"
+      reason: "Unit test: the probe is called with made-up grant secrets (guessed, any) to prove the check refuses them; nothing authenticates."
+      expiration: "2027-11-01"
+    - rule_id: "javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp"
+      path: "sap_kit/app-kit/chat/toolLabel.ts"
+      reason: "The RegExp is built from ToolLabels.subjectKeys, a constant key list each app passes in its own code (SAP_TOOL_LABELS, the use case's SUBJECT_KEYS), never from request or model input."
       expiration: "2027-11-01"

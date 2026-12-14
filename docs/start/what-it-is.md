@@ -8,14 +8,24 @@ work that your team already does by hand. It deploys into your own AWS account.
 Each included use case is an example of that work. All of them are optional:
 
 <!-- use-cases:begin -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
 
 ## The three parts
 
-![The three parts in your AWS account: the platform (the Enterprise Agentic AI Platform Accelerator, on Amazon Bedrock AgentCore) at the bottom, the SAP layer above it with its SAP access claim check, and use cases on top. Two optional examples ship with the platform, in grey dashed boxes: hello-sap, the smallest, which reads SAP and writes nothing, and Claude Code and Cowork on Amazon Bedrock. A pink dashed box shows SAP exception handling, the complete example, added with usecase add from Business Process Agents on AWS for SAP, with its business process agent, pack and procedures, and cases. A last box is for your own use cases. The operator console connects to SAP exception handling](three-parts.drawio.png)
+![The three parts in your AWS account, top to bottom. Use cases: a starter example that reads SAP and changes nothing, your use case, and SAP exception handling, the complete example. The platform on Amazon Bedrock AgentCore: Runtime, Identity, Memory, the Gateway that checks every call, Policy, Observability and Amazon Bedrock. The SAP layer: the SAP access check and the AWS for SAP MCP Server, connected to your SAP systems. The optional knowledge layer: the knowledge access check and Amazon Bedrock Knowledge Bases, synced from company documents. People work in a use case's app; AI assistants such as Kiro and Claude Code call tools on the Gateway directly](three-parts.drawio.png)
+
+1. Someone asks your use case to do a task.
+2. Its agent calls a tool. Every call goes to the Gateway.
+3. The Gateway checks who is asking, for which use case, with which tool. A refused call stops
+   here.
+4. The SAP access check lets through only what your use case has claimed.
+5. The AWS for SAP MCP Server reads or changes SAP.
+
+Dashed lines and boxes are optional: the examples, AI assistants calling tools directly, and the
+knowledge layer.
 
 | Part | What it is | Who usually owns it |
 |---|---|---|
@@ -23,8 +33,12 @@ Each included use case is an example of that work. All of them are optional:
 | **The SAP layer** | One AWS for SAP Model Context Protocol (MCP) Server per SAP system, connected to the Gateway. The `sap-events` bus that SAP sends its events to. A check that refuses any SAP call that no use case has claimed | Your cloud team with your SAP Basis team |
 | **The use cases** | One business process each. The [included use cases](#included-use-cases) are examples, and all of them are optional | Your process owner, with a developer for new processes |
 
-[The whole architecture](architecture/architecture.light.drawio.png) shows what each part
-deploys. This figure and the architecture use the included use cases as their example.
+The optional knowledge layer sits beside the SAP layer. It gives use cases read access to
+company documents in SharePoint Online or Amazon S3, through managed Amazon Bedrock knowledge
+bases ([knowledge layer](../../layers/knowledge/walkthrough.md)).
+
+[Architecture](architecture/README.md) shows what each part deploys, for the quickstart and for
+production. Its figures use the included use cases as their example.
 
 ## Scope and limitations
 
@@ -38,7 +52,8 @@ deploys. This figure and the architecture use the included use cases as their ex
 
 ## Cost
 
-You pay for the AWS services it uses, at their normal prices. Two kinds of cost matter:
+You pay for the AWS services it uses, at their normal prices. Two kinds of cost matter, and
+a third if you turn on the knowledge layer:
 
 - **Cost per run:** each agent run calls an Amazon Bedrock model. This is usually the
   largest cost. Each use case says when its runs start and what limits their cost.
@@ -46,6 +61,8 @@ You pay for the AWS services it uses, at their normal prices. Two kinds of cost 
   bill while idle are optional:
   - the NAT gateway and the Amazon Virtual Private Cloud (VPC) endpoints, when networking is on
   - Amazon CloudWatch logs
+- **Knowledge layer, when it is on:** Amazon Bedrock bills its managed knowledge bases and each
+  sync of their documents ([Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/)).
 
 Measure both on your own workload before you size it.
 [Track costs per component](../PLATFORM_GUIDE.md#track-costs-per-component) shows how. Each

@@ -12,6 +12,7 @@ CDK really emits (grant_invoke's `<arn>:*`, the SSM-resolved role import).
 from __future__ import annotations
 
 import aws_cdk as cdk
+import pytest
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as _lambda
 from aws_cdk import aws_ssm as ssm
@@ -132,6 +133,156 @@ def test_deny_statements_are_allowed_on_anything():
         )
 
     assert _check(_use_case(grant)) == []
+
+
+OWN_PATH = "/proj/dev/use-cases/tenant/"
+
+
+def _parameter_read(name: str, actions=("ssm:GetParameter",)):
+    def grant(stack, role, fn):
+        role.add_to_principal_policy(
+            iam.PolicyStatement(
+                actions=list(actions),
+                resources=[
+                    (
+                        f"arn:{cdk.Aws.PARTITION}:ssm:{cdk.Aws.REGION}:{cdk.Aws.ACCOUNT_ID}"
+                        f":parameter{name}"
+                    )
+                ],
+            )
+        )
+
+    return grant
+
+
+def _check_own(templates: dict) -> list[str]:
+    return shared_role_grant_violations(
+        templates,
+        role_names=["proj-dev-gateway-role"],
+        role_arn_parameters=[ROLE_PARAM],
+        own_parameter_path=OWN_PATH,
+    )
+
+
+def test_a_read_of_a_parameter_under_the_use_cases_own_path_passes():
+    # A parameter the use case writes at run time has no template resource.
+    grant = _parameter_read(f"{OWN_PATH}switch")
+    assert _check_own(_use_case(grant)) == []
+    assert _check(_use_case(grant))  # without the owner's path it stays refused
+
+
+def test_a_parameter_under_another_owners_path_is_refused():
+    for name in ("/proj/dev/use-cases/other/switch", "/proj/dev/use-cases/tenant-b/x"):
+        assert _check_own(_use_case(_parameter_read(name)))
+
+
+def test_a_wildcard_under_the_own_path_is_refused():
+    for name in (f"{OWN_PATH}*", f"{OWN_PATH}sw?tch", OWN_PATH):
+        assert _check_own(_use_case(_parameter_read(name)))
+
+
+def test_a_parameter_arn_must_name_the_stacks_own_region_and_account():
+    def grant(stack, role, fn):
+        role.add_to_principal_policy(
+            iam.PolicyStatement(
+                actions=["ssm:GetParameter"],
+                resources=[
+                    # Literal, empty or another account: only the pseudo parameters pass.
+                    stack.format_arn(
+                        service="ssm",
+                        resource="parameter",
+                        resource_name=f"{OWN_PATH[1:]}a",
+                    ),
+                    f"arn:{cdk.Aws.PARTITION}:ssm:::parameter{OWN_PATH}b",
+                    f"arn:{cdk.Aws.PARTITION}:ssm:{cdk.Aws.REGION}:222222222222:parameter{OWN_PATH}c",
+                ],
+            )
+        )
+
+    assert len(_check_own(_use_case(grant))) == 3
+
+
+_ROLE = {"Ref": "RoleArn"}
+_HEAD = [
+    "arn:",
+    {"Ref": "AWS::Partition"},
+    ":ssm:",
+    {"Ref": "AWS::Region"},
+    ":",
+    {"Ref": "AWS::AccountId"},
+]
+
+
+def _raw(statement: dict) -> dict:
+    """A use-case template with one statement on the shared role, as written."""
+    return {
+        "proj-dev-uc-tenant": {
+            "Parameters": {"RoleArn": {"Type": "String", "Default": ROLE_PARAM}},
+            "Resources": {
+                "Grant": {
+                    "Type": "AWS::IAM::Policy",
+                    "Properties": {
+                        "Roles": [_ROLE],
+                        "PolicyName": "grant",
+                        "PolicyDocument": {"Statement": [statement]},
+                    },
+                }
+            },
+        }
+    }
+
+
+def _read(resource, **extra) -> dict:
+    return {
+        "Effect": "Allow",
+        "Action": "ssm:GetParameter",
+        "Resource": resource,
+        **extra,
+    }
+
+
+def test_the_own_path_passes_as_written():
+    own = {"Fn::Join": ["", [*_HEAD, f":parameter{OWN_PATH}switch"]]}
+    assert _check_own(_raw(_read(own))) == []
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        _read({"Fn::Join": ["", [*_HEAD, f":parameter{OWN_PATH}../other/x"]]}),
+        _read({"Fn::Join": ["", [*_HEAD, ":parameter", {"Ref": "Name"}]]}),
+        _read({"Fn::Join": ["", [*_HEAD, f":parameter{OWN_PATH}", {"Ref": "Name"}]]}),
+        _read(
+            {
+                "Fn::Sub": f"arn:${{AWS::Partition}}:ssm:${{AWS::Region}}:${{AWS::AccountId}}:parameter{OWN_PATH}x"
+            }
+        ),
+        _read({"Fn::Join": ["/", [*_HEAD, f":parameter{OWN_PATH}x"]]}),
+        _read({"Fn::Join": ["", [*_HEAD, f":parameter{OWN_PATH}@region@"]]}),
+        {
+            "Effect": "Allow",
+            "NotAction": "ssm:PutParameter",
+            "Resource": {"Fn::Join": ["", [*_HEAD, f":parameter{OWN_PATH}x"]]},
+        },
+    ],
+    ids=[
+        "dotdot",
+        "ref-name",
+        "ref-after-path",
+        "sub",
+        "delimiter",
+        "marker",
+        "not-action",
+    ],
+)
+def test_anything_else_on_the_own_path_is_refused(statement):
+    assert _check_own(_raw(statement))
+
+
+def test_a_write_to_the_own_path_on_the_shared_role_is_refused():
+    for actions in (["ssm:PutParameter"], ["ssm:GetParameter", "ssm:DeleteParameter"]):
+        grant = _parameter_read(f"{OWN_PATH}switch", actions)
+        assert _check_own(_use_case(grant))
 
 
 def _gateway(**kw) -> dict:

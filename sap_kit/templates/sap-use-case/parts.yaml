@@ -1,0 +1,3 @@
+# Parts that need another part: usecase new refuses one without them (scripts/usecase.py).
+approvals:
+  requires: [app]

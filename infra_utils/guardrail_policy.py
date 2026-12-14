@@ -60,7 +60,7 @@ PII_FLOOR = ("US_SOCIAL_SECURITY_NUMBER", "CREDIT_DEBIT_CARD_NUMBER")
 #: BLOCK on a runtime's output only: a model must never say a credential. The detector
 #: reads some random ids as a secret key (a case id alone on a line, or alone as a JSON
 #: value), so scanning a runtime's input or the Gateway's tool data for them refused
-#: real cases, every time, since a case id is derived from its document.
+#: real requests every time, because such an id is derived from the data it names.
 CREDENTIAL_FLOOR = ("AWS_ACCESS_KEY", "AWS_SECRET_KEY")
 
 

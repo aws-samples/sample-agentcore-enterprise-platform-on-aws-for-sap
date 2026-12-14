@@ -1,16 +1,13 @@
-"""Synthesized-template checks for the published, pinned guardrail version.
-
-Skipped where aws-cdk-lib is not installed (the CI test job).
-"""
+"""Synthesized-template checks for require_guardrails: the runtime role's IAM, and
+the published, pinned guardrail version."""
 
 import json
 import os
 import sys
 from pathlib import Path
 
+import aws_cdk as cdk
 import pytest
-
-cdk = pytest.importorskip("aws_cdk")
 from aws_cdk.assertions import Template
 
 REPO = Path(__file__).resolve().parents[1]
@@ -101,3 +98,29 @@ def test_definition_change_changes_the_version_description():
     _, after = _only_version(_runtime_template(changed))
     assert before["Properties"]["Description"] != after["Properties"]["Description"]
     assert os.path.isdir(REPO / "agent-code" / "orchestrator")
+
+
+def _statement(template: Template, sid: str) -> dict:
+    (statement,) = [
+        s
+        for p in template.find_resources("AWS::IAM::Policy").values()
+        for s in p["Properties"]["PolicyDocument"]["Statement"]
+        if s.get("Sid") == sid
+    ]
+    return statement
+
+
+def test_deny_ungoverned_inference_is_a_null_condition_deny():
+    deny = _statement(_runtime_template(), "DenyUngovernedInference")
+    assert deny["Effect"] == "Deny", "the enforcement statement must deny"
+    assert deny["Resource"] == "*"
+    assert deny["Condition"] == {"Null": {"bedrock:GuardrailIdentifier": "true"}}
+
+
+def test_apply_guardrail_is_scoped_to_the_baseline_guardrail():
+    template = _runtime_template()
+    (guardrail,) = template.find_resources("AWS::Bedrock::Guardrail")
+    apply = _statement(template, "ApplyBaselineGuardrail")
+    assert apply["Resource"] == {"Fn::GetAtt": [guardrail, "GuardrailArn"]}, (
+        "ApplyGuardrail must name the baseline guardrail, never a wildcard"
+    )

@@ -1,0 +1,157 @@
+# cdk-nag suppressions for this use case's agent stack, which sap_kit's sap_agent builds on
+# the platform's RuntimeStack. The rule for a suppression is the root .cdk-nag.yaml's, and
+# each entry here is the root's runtime-orchestrator entry for the same construct;
+# scripts/check_cdk_nag.py loads this file beside it.
+suppressions:
+- rule: AwsSolutions-IAM4
+  stacks: [uc-hello-sap-agent]
+  applies_to:
+  - Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+  reason: CDK's default Lambda execution role. The AWS-managed policy grants only CloudWatch Logs
+    writes; every data permission is an inline, resource-scoped grant beside it.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-L1
+  stacks: [uc-hello-sap-agent]
+  where:
+    Runtime: python3.13
+  reason: python3.13 is the runtime the layers, the agent image, the tests and CI are built on, and the
+    repo's declared Python. Moving to 3.14 is a deliberate, tested bump of all of them at once; a function
+    on any other runtime still fails this rule.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-L1
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - LogRetentionaae0aa3c5b4d4f87b02d85b201efdd8a*
+  - BuildTriggerProviderframework*
+  where:
+    Runtime: nodejs24.x
+  reason: aws-cdk-lib's own provider functions (LogRetention and the custom_resources.Provider framework
+    handlers behind the image build waiter). Their code and runtime are CDK's NODEJS_LATEST, nodejs24.x,
+    a supported LTS runtime; they move when aws-cdk-lib moves it, and any older Node still fails this rule.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  applies_to:
+  - Action::s3:GetObject*
+  - Action::s3:GetBucket*
+  - Action::s3:List*
+  - Action::kms:GenerateDataKey*
+  reason: The action sets CDK's grant_read and the runtime's memory-key grant emit. Each statement is on
+    one named bucket or one key, never on Resource *; an action wildcard outside these sets still fails.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  applies_to:
+  - Resource::<*Arn>:*
+  reason: 'Children of one resource this deployment owns: the versions of its own build trigger and
+    build waiter functions.'
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  applies_to:
+  - Resource::arn:<AWS::Partition>:s3:::cdk-hnb659fds-assets-*/*
+  reason: Read of the CDK bootstrap asset bucket, which the CodeBuild source grant emits. The bucket holds
+    this account's synthesized assets, written only by the deploy role.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - BuildRoleDefaultPolicy*
+  applies_to:
+  - Resource::arn:<AWS::Partition>:logs:*:log-group:/aws/codebuild/<Build*>:*
+  - Resource::arn:<AWS::Partition>:codebuild:*:report-group/<Build*>-*
+  reason: 'CDK''s CodeBuild project defaults: its own log group''s streams and its own report groups,
+    both named after the project.'
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - BuildRoleDefaultPolicy*
+  applies_to:
+  - Resource::*
+  star_actions:
+  - ecr:GetAuthorizationToken
+  reason: The ECR auth token has no resource-level permission; the image push is on the repository.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - LogRetention*
+  applies_to:
+  - Resource::*
+  star_actions:
+  - logs:PutRetentionPolicy
+  - logs:DeleteRetentionPolicy
+  reason: CDK's LogRetention singleton sets retention on log groups. It reads and writes no log data.
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - RuntimeRoleDefaultPolicy*
+  applies_to:
+  - Resource::*
+  - Resource::arn:aws:logs:*:*:log-group:/aws/bedrock-agentcore/runtimes/*
+  - Resource::arn:aws:bedrock:*:*:inference-profile/*
+  - Resource::arn:aws:bedrock:*::foundation-model/*
+  - Resource::arn:aws:ssm:*:*:parameter/*
+  - Resource::arn:aws:bedrock-agentcore:*:runtime/*
+  - Resource::arn:aws:bedrock-agentcore:*:memory/*
+  - Resource::arn:aws:bedrock-agentcore:*:workload-identity-directory/default/workload-identity/*
+  - Resource::arn:<AWS::Partition>:secretsmanager:*:secret:bedrock-agentcore-identity!default/oauth2/*
+  star_actions:
+  - xray:PutTraceSegments
+  - xray:PutTelemetryRecords
+  - ecr:GetAuthorizationToken
+  - cloudwatch:PutMetricData
+  - bedrock-agentcore:InvokeGateway
+  - bedrock-agentcore:GetGateway
+  - bedrock-agentcore:ListGateways
+  - bedrock-agentcore:StartBrowserSession
+  - bedrock-agentcore:StopBrowserSession
+  - bedrock-agentcore:ConnectBrowserAutomationStream
+  reason: 'The AgentCore runtime role (stacks/runtime_stack.py). Each wildcard is a name prefix this deployment
+    owns: its runtimes, its Memory, its workload identity, its token-vault secrets (Secrets Manager''s random
+    suffix), its SSM path, its runtime log groups; Amazon Bedrock models are any-Region because cross-Region
+    inference profiles route there. Memory events are partitioned by an actorId condition and retrieval by a
+    namespace condition, both on this use case. CloudWatch metric writes carry a cloudwatch:namespace condition.
+    Accepted, as for the platform runtime: the AgentCoreAccess statement (Gateway, browser) is still on
+    Resource * until it is scoped to the gateway ARN.'
+  expiration: '2027-02-01'
+- rule: AwsSolutions-CB4
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - Build*
+  reason: 'The project has no artifacts (NO_ARTIFACTS): its only output is the image it pushes to ECR,
+    which encrypts at rest. Its logs go to CloudWatch, outside this key''s scope.'
+  expiration: '2027-05-01'
+- rule: AwsSolutions-SF2
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - BuildTriggerProviderwaiterstatemachine*
+  reason: The RuntimeStack's Provider waiter only polls the image build until it finishes; it carries no
+    request traffic for X-Ray to trace, and aws-cdk-lib exposes no tracing option on it. Every event it
+    handles is logged to the stack's BuildWaiterLogs group (AwsSolutions-SF1 holds).
+  expiration: '2027-05-01'
+- rule: AwsSolutions-IAM5
+  stacks: [uc-hello-sap-agent]
+  resources:
+  - BuildTriggerProviderwaiterstatemachineRoleDefaultPolicy*
+  applies_to:
+  - Resource::<BuildTriggerProviderframeworkisComplete*.Arn>:*
+  - Resource::<BuildTriggerProviderframeworkonTimeout*.Arn>:*
+  - Resource::*
+  star_actions:
+  - logs:CreateLogDelivery
+  - logs:CreateLogStream
+  - logs:GetLogDelivery
+  - logs:UpdateLogDelivery
+  - logs:DeleteLogDelivery
+  - logs:ListLogDeliveries
+  - logs:PutLogEvents
+  - logs:PutResourcePolicy
+  - logs:DescribeResourcePolicies
+  - logs:DescribeLogGroups
+  reason: aws-cdk-lib's Provider waiter role. It invokes only the framework's own isComplete and onTimeout
+    functions (`:*` is their versions), and the logs actions are the vended-log delivery set Step Functions
+    needs to write to a log group, which IAM accepts only on Resource *.
+  expiration: '2027-05-01'

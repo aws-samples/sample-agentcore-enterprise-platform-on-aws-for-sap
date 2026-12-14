@@ -78,22 +78,11 @@ workshop-outputs-*.json
 .superpowers/
 .playwright-mcp/
 .scratch-*
-graphify-out/
-GRAPH_REPORT.md
-
-# Beads: the Dolt database is the record and syncs via refs/dolt/data (bd dolt push).
-# A tracked export is what made every worktree fight over one file.
-.beads/issues.jsonl
-# Use cases are drop-ins: one copied in with `deploy.sh usecase add` stays out of git.
-# The shipped ones are listed; `deploy.sh usecase new` lists each one it creates, and
-# `usecase remove` takes its line out again.
-use-cases/*
-!use-cases/README.md
-!use-cases/catalog.yaml
-!use-cases/_template/
-!use-cases/claude-3p-on-bedrock/
-!use-cases/hello-platform/
-!use-cases/hello-sap/
+# A use case copied in with `deploy.sh usecase add` stays out of git: `add` lists its
+# folder in .git/info/exclude, and `usecase remove` takes it out again. One made with
+# `usecase new` or by hand is git's to see. A use case of use-cases/catalog.yaml lives
+# in its own repository, and its clone here is not this repository's to commit.
+/use-cases/business-operations/
 # What `usecase add` saves before it rewrites platform.yaml.
 platform.yaml.*.bak
 # --- End fork additions -----------------------------------------------------

@@ -50,6 +50,8 @@ caller, so every app client of one runtime gets the same set of tools.
 - **Certificate verification.** `MCP_SERVER_SESSION_VERIFY` is always `true`. So the server checks
   that SAP's certificate chains to a publicly trusted certificate authority (CA), and that it
   names the host in `base_url`. Use a certificate from a publicly trusted CA on the SAP endpoint.
+  The server has no setting for a custom CA bundle: for an internal CA, see
+  [SAP setup](../sap-setup.md#4-serve-https-smicm-strust).
 - **`service_prefixes` is a discovery filter.** It sets `MCP_SERVER_ALLOWED_SERVICE_PREFIXES`,
   which limits what `find_sap_services` returns. AWS documents it as limiting what can be
   discovered. This sample has not tested whether it stops a call that names a service not on the

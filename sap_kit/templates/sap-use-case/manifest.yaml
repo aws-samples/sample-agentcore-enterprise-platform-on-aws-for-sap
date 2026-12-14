@@ -5,24 +5,33 @@ owner: {{owner}}                # who reviews changes to this folder
 summary: {{summary}}
 # The docs/PLATFORM_INTERFACE.md version this use case is written against; a mismatch fails the synth.
 platform_interface: {{platform_interface}}
-# auth and gateway for the reader client below; layer-sap for the SAP targets,
-# the layer's claim check and its access row (layers/sap/walkthrough.md).
-requires: [auth, gateway, layer-sap]
-# {{^console}}
-stacks: [uc-{{name}}]
-# {{/console}}
-# {{#console}}
-# The console stack deploys first: the main stack reads the console's URL.
-stacks: [uc-{{name}}-console, uc-{{name}}]
+# auth and gateway for the reader client below; memory for the agent's conversations;
+# layer-sap for the SAP targets, the layer's claim check and its access row
+# (layers/sap/walkthrough.md).
+requires: [auth, gateway, memory, layer-sap]
+# {{^app}}
+# The agent's stack deploys after the main stack.
+stacks: [uc-{{name}}, uc-{{name}}-agent]
+# {{/app}}
+# {{#app}}
+# The app stack deploys first: the main stack reads the web app's URL. The agent's
+# stack deploys last: it reads the run channel the main stack publishes.
+stacks: [uc-{{name}}-console, uc-{{name}}, uc-{{name}}-agent]
 # Printed in the deploy summary.
 public_outputs: [ConsoleUrl, ApiUrl]
-# {{/console}}
+# {{/app}}
 entry: stack.py
 # Created by the platform on its user pool and admitted to the shared Gateway.
 # Its scope becomes uc-{{name}}/read, which the Cedar read permits key on.
 gateway_clients:
   - name: reader
     scopes: [read]
+  # {{#approvals}}
+  # The agent's: it reads, and makes the writes a person approved ({{module}}_check/).
+  # Its scope uc-{{name}}/write is what the Cedar write permits key on.
+  - name: writer
+    scopes: [read, write]
+  # {{/approvals}}
 # The pages the platform's entry docs list for this use case (scripts/gen_use_case_index.py).
 docs:
   title: {{name}}

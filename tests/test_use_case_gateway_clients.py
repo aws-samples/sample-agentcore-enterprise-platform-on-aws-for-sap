@@ -33,10 +33,17 @@ TENANT = pc.UseCaseManifest.model_validate(
 )
 
 
+# A second use case with no client of its own.
+PLAIN = TENANT.model_copy(
+    update={"name": "tenant-b", "stacks": ["uc-tenant-b"], "gateway_clients": []}
+)
+
+
 @pytest.fixture
 def with_tenant(monkeypatch):
-    real = pc.discover_use_cases()
-    monkeypatch.setattr(pc, "discover_use_cases", lambda: {**real, "tenant-a": TENANT})
+    monkeypatch.setattr(
+        pc, "discover_use_cases", lambda: {"tenant-a": TENANT, "tenant-b": PLAIN}
+    )
 
 
 def _gateway(use_case_clients) -> dict:
@@ -67,7 +74,7 @@ def _allowed_clients(template) -> list:
 
 
 def test_only_enabled_use_cases_contribute_clients(with_tenant):
-    disabled = pc.PlatformConfig.model_validate({"use_cases": {"hello-platform": {}}})
+    disabled = pc.PlatformConfig.model_validate({"use_cases": {"tenant-b": {}}})
     assert disabled.use_case_gateway_clients() == {}
     enabled = pc.PlatformConfig.model_validate({"use_cases": {"tenant-a": {}}})
     assert enabled.use_case_gateway_clients() == {

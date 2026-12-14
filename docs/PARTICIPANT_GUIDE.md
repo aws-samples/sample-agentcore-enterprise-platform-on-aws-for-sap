@@ -27,7 +27,7 @@ an access error.
 | `python3.13` | Yes | exactly this name on PATH, not `python3` |
 | `node` + `npm` | Yes | a long-term support (LTS) major version that the AWS Cloud Development Kit (CDK) supports: 20, 22, or 24; CDK runs through npx |
 | `aws` CLI | Yes | v2, configured with working credentials |
-| `bash` 4+ | Yes | macOS ships 3.2 — `brew install bash` |
+| `bash` 4.4+ | Yes | macOS ships 3.2 — `brew install bash`; Amazon Linux 2 / RHEL 7 ship 4.2 — use AWS CloudShell or a newer OS |
 | Docker / finch | **No** | images build in AWS CodeBuild |
 
 ```bash
@@ -41,8 +41,8 @@ After you have selected a profile and completed `platform.yaml`, run:
 ./scripts/deploy.sh doctor
 ```
 
-It is read-only and reports the active account and Region, missing or
-unreadable secret references, model metadata availability, local tooling, and
+It is read-only and reports the active account and Region, missing
+secret references, model metadata availability, local tooling, and
 migration image prerequisites together. Resolve every `[FAIL]` before the
 facilitated build; review every `[WARN]` with the facilitator.
 

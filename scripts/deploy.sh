@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# deploy.sh is an orchestrator, not an interactive AWS CLI session. A caller's
-# pager setting can otherwise trap the deployment summary in repeated `less`
-# screens (observed during the live G0 migration).
-export AWS_PAGER=""
-
-# ── Bash version check (must run before any bash-4 syntax like `declare -A`) ──
-if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
-    echo "ERROR: This script requires bash 4 or newer (you are running bash ${BASH_VERSION})." >&2
+# ── Bash version check (must run before any other code) ──
+# bash 4.4+ is required: besides bash-4 syntax like `declare -A`, bash before
+# 4.4 treats an empty array expanded as "${arr[@]}" as unset under `set -u`,
+# and this script expands arrays that can be empty (CONTEXT_ARGS,
+# M2M_ROTATION_CONTEXT_ARGS, ...).
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] \
+    || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -lt 4 ]; }; then
+    echo "ERROR: This script requires bash 4.4 or newer (you are running bash ${BASH_VERSION})." >&2
     echo "" >&2
     echo "macOS ships bash 3.2 as /bin/bash. To fix:" >&2
     echo "  1. brew install bash" >&2
@@ -16,8 +16,16 @@ if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
     echo "       bash scripts/deploy.sh deploy" >&2
     echo "     (or open a new terminal / run 'hash -r' so your PATH picks up" >&2
     echo "      the Homebrew bash at /opt/homebrew/bin/bash or /usr/local/bin/bash)" >&2
+    echo "" >&2
+    echo "Amazon Linux 2 and RHEL 7 ship bash 4.2. Use a newer bash, for example" >&2
+    echo "AWS CloudShell or a newer OS (Amazon Linux 2023, RHEL 8+)." >&2
     exit 1
 fi
+
+# deploy.sh is an orchestrator, not an interactive AWS CLI session. A caller's
+# pager setting can otherwise trap the deployment summary in repeated `less`
+# screens (observed during the live G0 migration).
+export AWS_PAGER=""
 
 # ═══════════════════════════════════════════════════════════════
 # deploy.sh: the platform's one dispatcher
@@ -45,7 +53,8 @@ fi
 #   ./deploy.sh build                          # Build:  = deploy
 #   ./deploy.sh usecase new NAME | list        # Build:  scaffold a use case
 #   ./deploy.sh usecase add GIT-URL|PATH [--ref REF] [--replace]  # Build: copy one in (or a newer release over an earlier add), merge its config
-#   ./deploy.sh usecase remove NAME            # Build:  delete its folder and links; no AWS
+#   ./deploy.sh usecase enable NAME            # Build:  merge an installed use case's config, and its layers'
+#   ./deploy.sh usecase remove NAME [--yes] [--force]  # Build: delete its folder and links; no AWS
 #   ./deploy.sh usecase run NAME VERB [ARGS]   # Operate: use-cases/NAME/ops.py VERB
 #   ./deploy.sh layer run NAME VERB [ARGS]     # Operate: layers/NAME/ops.py VERB
 #
@@ -67,6 +76,19 @@ log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 log_step()  { echo -e "${BLUE}[STEP]${NC}  $*"; }
 log_header(){ echo -e "\n${BOLD}${CYAN}═══ $* ═══${NC}\n"; }
 log_explain(){ echo -e "${YELLOW}📖${NC} $*"; }
+
+# The path of the first of python3.13 and python3 that is Python 3.13 or newer.
+find_python() {
+    local cmd
+    for cmd in python3.13 python3; do
+        if command -v "$cmd" >/dev/null 2>&1 \
+            && "$cmd" -c 'import sys; sys.exit(sys.version_info < (3, 13))' 2>/dev/null; then
+            command -v "$cmd"
+            return 0
+        fi
+    done
+    return 1
+}
 
 # ═══════════════════════════════════════════════════════════════
 # Saved Workshop Config (workshop.env)
@@ -158,8 +180,8 @@ materialize_preset() {
     {
         echo "${MATERIALIZE_HEADER}${profile}.yaml by deploy.sh. Safe to edit — this header"
         echo "# only marks that --profile may regenerate the file. Remove it to protect edits."
-        # An exported AWS_REGION must match the manifest's (design refuses a
-        # contradiction), so start the file in that Region.
+        # Start the file in the shell's Region (AWS CloudShell exports the console's).
+        # From then on platform.yaml's region is the deployment's, whatever is exported.
         if [ -n "${AWS_REGION:-}" ]; then
             sed -E "s/^region: [a-z0-9-]+/region: ${AWS_REGION}/" "$src"
         else
@@ -167,6 +189,9 @@ materialize_preset() {
         fi
     } > "$dst"
     log_info "Profile '$profile' materialized as platform.yaml (the deployment manifest)"
+    if [ -n "${AWS_REGION:-}" ]; then
+        log_info "Its region is the exported AWS_REGION, $AWS_REGION; edit region: in platform.yaml to deploy elsewhere."
+    fi
 }
 
 # Layered design: compose presets journey x topology x posture into
@@ -241,7 +266,8 @@ if [ -n "${PRESCAN_JOURNEY}${PRESCAN_TOPOLOGY}${PRESCAN_POSTURE}" ]; then
         exit 1
     fi
     if [ "$PRESCAN_DRY" != "1" ]; then
-        materialize_layers "$PRESCAN_JOURNEY" "$PRESCAN_TOPOLOGY" "$PRESCAN_POSTURE" "$PRESCAN_REGION"
+        # --region, else the shell's Region, as --profile does.
+        materialize_layers "$PRESCAN_JOURNEY" "$PRESCAN_TOPOLOGY" "$PRESCAN_POSTURE" "${PRESCAN_REGION:-${AWS_REGION:-}}"
     fi
     set -- "${_rest[@]}"
 fi
@@ -331,9 +357,13 @@ apply_platform_config() {
         log_error "Fix the fields above, then run: $0 design"
         exit 1
     fi
-    local applied=0
+    local applied=0 platform_region=""
     while IFS='=' read -r key value; do
         [ -z "$key" ] && continue
+        if [ "$key" = "PLATFORM_REGION" ]; then
+            platform_region="$value"
+            continue
+        fi
         if [ -z "${!key:-}" ]; then
             printf -v "$key" '%s' "$value"
             export "${key?}"
@@ -341,8 +371,19 @@ apply_platform_config() {
         fi
     done <<< "$exports"
     log_info "Applied $applied value(s) from $PLATFORM_CONFIG (env vars override)"
+    # platform.yaml's region is the deployment's, over an exported AWS_REGION (AWS
+    # CloudShell exports the console's). Every aws, cdk and Python call below reads
+    # these three, so none of them can reach another Region.
+    if [ -n "$platform_region" ]; then
+        if [ -n "${AWS_REGION:-}" ] && [ "$AWS_REGION" != "$platform_region" ]; then
+            log_warn "AWS_REGION=$AWS_REGION is exported, but platform.yaml sets region: $platform_region."
+            log_warn "Using $platform_region. Change region: in platform.yaml to deploy to $AWS_REGION."
+        fi
+        export AWS_REGION="$platform_region" AWS_DEFAULT_REGION="$platform_region" \
+            CDK_DEFAULT_REGION="$platform_region"
+    fi
 }
-# ── 'usecase' action: scaffold / add / remove / list / run use cases (scripts/usecase.py) ──
+# ── 'usecase' action: scaffold / add / enable / remove / list / run use cases (scripts/usecase.py) ──
 # Before apply_platform_config on purpose: scaffolding and listing must work
 # on a manifest that is not deployable yet (placeholders, a half-written
 # use_cases: block) — that is exactly when a customer runs them.
@@ -367,10 +408,11 @@ if [ "${1:-}" = "doctor" ]; then
     shift
     py="$PROJECT_DIR/.venv/bin/python"
     if [ ! -x "$py" ]; then
-        py="$(command -v python3.13 || command -v python3 || true)"
+        # An older python3 still runs doctor, which then names the version to install.
+        py="$(find_python || command -v python3 || true)"
     fi
     if [ -z "$py" ]; then
-        log_error "Python is not installed. Install Python 3.13 and retry."
+        log_error "Python is not installed. Install Python 3.13 or newer and retry."
         exit 1
     fi
     cd "$PROJECT_DIR" && exec "$py" scripts/preflight.py \
@@ -512,13 +554,19 @@ check_prereqs() {
     local missing=0
 
     # Note: docker is NOT required — container images are built remotely in AWS CodeBuild.
-    for cmd in node npm python3.13 aws; do
+    local python
+    if python=$(find_python); then
+        log_info "✓ python: $("$python" --version 2>&1) ($python)"
+    else
+        log_error "✗ python: Python 3.13 or newer NOT FOUND (as python3.13 or python3)"
+        missing=1
+    fi
+    for cmd in node npm aws; do
         if command -v "$cmd" &>/dev/null; then
             local ver
             case "$cmd" in
                 node)       ver=$(node --version) ;;
                 npm)        ver=$(npm --version) ;;
-                python3.13) ver=$(python3.13 --version 2>&1) ;;
                 aws)        ver=$(aws --version 2>&1 | head -1) ;;
             esac
             log_info "✓ $cmd: $ver"
@@ -647,9 +695,9 @@ check_declared_secrets() {
         0) ;;
         3) log_error "Declared secrets could not be checked: Python dependencies are not installed."
            log_error "No stack has been created. Create the virtual environment"
-           log_error "(python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt), then retry."
+           log_error "(python3 -m venv .venv with Python 3.13 or newer, then .venv/bin/pip install -r requirements.txt), then retry."
            exit 1 ;;
-        *) log_error "Declared secrets are missing or unreadable (names above)."
+        *) log_error "Declared secrets are missing, being deleted or empty (names above)."
            log_error "No stack has been created. Create the secrets, then retry."
            exit 1 ;;
     esac
@@ -940,7 +988,9 @@ upsert_3lo_secrets() {
 setup_venv() {
     if [ ! -d "$PROJECT_DIR/.venv" ]; then
         log_step "Creating Python virtual environment..."
-        python3.13 -m venv "$PROJECT_DIR/.venv"
+        local python
+        python=$(find_python) || { log_error "Python 3.13 or newer is required (python3.13 or python3)."; exit 1; }
+        "$python" -m venv "$PROJECT_DIR/.venv"
     fi
     # shellcheck source=/dev/null  # generated by venv above; absent at lint time
     source "$PROJECT_DIR/.venv/bin/activate"
@@ -1072,12 +1122,56 @@ confirm_footprint() {
 # profile switch leaves live stacks invisible to it — the billable-NAT case:
 # deploy with networking on, destroy with it off, and the VPC stays. The
 # API-key/IdP secrets are created outside CloudFormation entirely, so no
-# destroy ever touched them. Discovery asks CloudFormation what actually
-# exists under the prefix instead of trusting the synth.
+# destroy ever touched them. Discovery asks CloudFormation which stacks this
+# deployment actually has (by their tags) instead of trusting the synth.
 #
 # Deletion policy: interactive → ask per category; --yes → delete;
 # NON_INTERACTIVE without --yes → report and leave (CI must not remove things
 # the config does not declare without being told explicitly).
+# Ownership is decided on the Project and Environment tags app.py puts on every stack,
+# never on a name prefix alone: check-dev- also starts every check-dev-eu stack, so a
+# prefix match would sweep a sibling deployment.
+# Every live stack as "name<TAB>status<TAB>Project tag<TAB>Environment tag".
+stack_table() {
+    aws cloudformation describe-stacks --region "$AWS_REGION" --output text \
+        --query "Stacks[].[StackName,StackStatus,Tags[?Key=='Project'].Value|[0],Tags[?Key=='Environment'].Value|[0]]" \
+        2>/dev/null || true
+}
+
+# This deployment's stacks in one of the given statuses: own_stacks STATUS...
+own_stacks() {
+    stack_table | awk -F'\t' -v p="$PROJECT_NAME" -v e="$ENVIRONMENT" -v s=" $* " \
+        '$3 == p && $4 == e && index(s, " " $2 " ") { print $1 }'
+}
+
+# Keeps the log groups ("name<TAB>arn" on stdin) that are this deployment's. A group under
+# the prefix of a live sibling deployment (check-dev-eu for check-dev, from its stacks'
+# tags) is the sibling's; so is one tagged for another deployment, such as a production
+# group retained after its stacks were destroyed.
+# ponytail: an untagged group of a sibling with no live stack left still matches; that
+# sibling is gone, and its own destroy offered the same group.
+own_log_groups() {
+    local siblings name arn tags s
+    siblings=$(stack_table | awk -F'\t' -v me="$PREFIX" \
+        '$3 != "None" && $4 != "None" { o = $3 "-" $4; if (o != me && index(o, me "-") == 1) print o }' \
+        | sort -u)
+    while IFS=$'\t' read -r name arn; do
+        [ -n "$name" ] && [ "$name" != "None" ] || continue
+        for s in $siblings; do
+            case "$name" in
+                "/aws/codebuild/$s-"* | "/aws/lambda/$s-"* | "$s-"* \
+                    | "/aws/bedrock-agentcore/runtimes/${s//-/_}_"*) continue 2 ;;
+            esac
+        done
+        tags=$(aws logs list-tags-for-resource --resource-arn "${arn%:\*}" \
+            --region "$AWS_REGION" --query "[tags.Project,tags.Environment]" \
+            --output text 2>/dev/null) || continue
+        case "$tags" in
+            "None"$'\t'"None" | "$PROJECT_NAME"$'\t'"$ENVIRONMENT") echo "$name" ;;
+        esac
+    done
+}
+
 # A stack delete fails when a bucket it owns is not empty, which happens when S3 or
 # CloudFront deliver access logs after CloudFormation emptied the bucket. Outside
 # production, with the sweep's confirmation policy, empty each such bucket of this
@@ -1089,9 +1183,7 @@ empty_unemptied_buckets() {
     local confirm="ask" ans stacks stack buckets b emptied=1
     [ "${YES:-0}" = "1" ] && confirm="yes"
     [ "$confirm" = "ask" ] && [ "${NON_INTERACTIVE:-0}" = "1" ] && confirm="no"
-    stacks=$(aws cloudformation list-stacks --stack-status-filter DELETE_FAILED \
-        --query "StackSummaries[?starts_with(StackName,'${PREFIX}-')].StackName" \
-        --output text --region "$AWS_REGION" 2>/dev/null | tr '\t' '\n' | grep -v '^None$' | grep . || true)
+    stacks=$(own_stacks DELETE_FAILED)
     for stack in $stacks; do
         buckets=$(aws cloudformation describe-stack-resources --stack-name "$stack" \
             --region "$AWS_REGION" --output text \
@@ -1128,10 +1220,8 @@ sweep_leftovers() {
     [ "$confirm" = "ask" ] && [ "${NON_INTERACTIVE:-0}" = "1" ] && confirm="no"
 
     local leftovers
-    leftovers=$(aws cloudformation list-stacks \
-        --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE UPDATE_ROLLBACK_COMPLETE \
-        --query "StackSummaries[?starts_with(StackName,'${PREFIX}-')].StackName" \
-        --output text --region "$AWS_REGION" 2>/dev/null | tr '\t' '\n' | grep . || true)
+    leftovers=$(own_stacks CREATE_COMPLETE UPDATE_COMPLETE ROLLBACK_COMPLETE \
+        UPDATE_ROLLBACK_COMPLETE)
     if [ -n "$leftovers" ]; then
         log_warn "Still live after destroy (invisible to the current config):"
         echo "$leftovers" | sed 's/^/    /'
@@ -1194,10 +1284,9 @@ sweep_leftovers() {
                 "${PREFIX}-"; do
                 aws logs describe-log-groups \
                     --log-group-name-prefix "$log_prefix" \
-                    --query "logGroups[].logGroupName" \
-                    --output text --region "$AWS_REGION" 2>/dev/null \
-                    | tr '\t' '\n' | grep -v '^None$' | grep . || true
-            done | sort -u
+                    --query "logGroups[].[logGroupName,arn]" \
+                    --output text --region "$AWS_REGION" 2>/dev/null || true
+            done | sort -u | own_log_groups
         )
         if [ -n "$service_logs" ]; then
             log_warn "Service-created log groups left after destroy:"
@@ -1222,11 +1311,13 @@ sweep_leftovers() {
     # Parameters an operator command wrote under this deployment's own path, outside
     # CloudFormation (a use case's trigger mode, for one). Left behind, a new deployment
     # with the same project and environment would start from them, not its defaults.
-    # The path is this deployment's alone: /<project>/<env>/ never matches <env>-2.
+    # The path is this deployment's alone: /<project>/<env>/ never matches <env>-2. It
+    # also holds this destroy's own lock, which the lock's release removes on exit.
     local ssm_left
     ssm_left=$(aws ssm get-parameters-by-path --path "/${PROJECT_NAME}/${ENVIRONMENT}/" \
         --recursive --query "Parameters[].Name" --output text \
-        --region "$AWS_REGION" 2>/dev/null | tr '\t' '\n' | grep -v '^None$' | grep . || true)
+        --region "$AWS_REGION" 2>/dev/null | tr '\t' '\n' | grep -v '^None$' \
+        | grep -vxF -e "${M2M_DEPLOYMENT_LOCK_PARAMETER:-}" | grep . || true)
     if [ -n "$ssm_left" ]; then
         log_warn "SSM parameters left under /${PROJECT_NAME}/${ENVIRONMENT}/ after destroy:"
         echo "$ssm_left" | sed 's/^/    /'
@@ -2649,7 +2740,8 @@ case "$ACTION" in
         echo "  build              Deploy what platform.yaml describes (same as deploy)"
         echo "  usecase new NAME   Scaffold use-cases/NAME/ and enable it in platform.yaml; usecase list"
         echo "  usecase add URL|PATH [--ref REF] [--replace]  Copy a use case into use-cases/ (--replace: over an earlier add) and add its entries to platform.yaml"
-        echo "  usecase remove NAME  Delete use-cases/NAME/ and its links; changes no deployment"
+        echo "  usecase enable NAME  Add an installed use case's entries to platform.yaml, and those of each layer it requires that the file does not enable yet"
+        echo "  usecase remove NAME [--yes] [--force]  Delete use-cases/NAME/ and its links after asking; changes no deployment"
         echo "  usecase run NAME VERB [ARGS]  Run an operator command from use-cases/NAME/ops.py"
         echo "  layer run NAME VERB [ARGS]    Run an operator command from layers/NAME/ops.py"
         echo "  workshop           Guided module-by-module deploy: explain → deploy → verify → pause"

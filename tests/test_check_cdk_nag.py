@@ -106,3 +106,43 @@ def test_where_pins_a_property(tmp_path):
     assert not nag.covers_resource(
         e, "FnA", {**fn, "Properties": {"Runtime": "python3.12"}}
     )
+
+
+def test_an_expired_entry_warns_unless_asked_to_fail(tmp_path):
+    # A re-review date must not turn a fork's CI red; the owners' CI opts in.
+    entries = _entries(
+        tmp_path,
+        "suppressions:\n"
+        "  - {rule: AwsSolutions-L1, stacks: [auth], reason: r, expiration: '2027-02-01'}\n"
+        "  - {rule: AwsSolutions-S1, stacks: [auth], reason: r, expiration: '2099-01-01'}\n",
+    )
+    expired = nag.expired_entries(entries, "2027-02-02")
+    assert [e["rule"] for e in expired] == ["AwsSolutions-L1"]
+    assert nag.expired_entries(entries, "2027-02-01") == []
+    assert nag.gate([], [], expired, fail_on_expired=False) == 0
+    assert nag.gate([], [], expired, fail_on_expired=True) == 1
+    assert nag.gate(["error"], [], [], fail_on_expired=False) == 1
+    assert nag.gate([], ["stale"], [], fail_on_expired=False) == 1
+
+
+def test_check_security_passes_the_strict_flag_only_when_asked():
+    script = (SCRIPT.parent / "check-security.sh").read_text()
+    assert (
+        '[ "${CDK_NAG_FAIL_ON_EXPIRED:-0}" = "1" ] && strict=(--fail-on-expired)'
+        in script
+    )
+
+
+def test_a_narrowed_scan_judges_only_its_owners_entries_stale(tmp_path):
+    # A use case's CI scans only its fixture: the platform's and another use case's
+    # entries match stacks or settings it never builds, so they cannot be stale there.
+    own, other = tmp_path / "own.yaml", tmp_path / "other.yaml"
+    body = "suppressions: [{rule: AwsSolutions-L1, stacks: [auth], reason: r, expiration: '2099-01-01'}]"
+    own.write_text(body)
+    other.write_text(body)
+    loaded = [(p, e) for p in (own, other) for e in nag.load_config(p)]
+    unused = nag.Counter()
+    assert len(nag.stale_entries(loaded, unused, None)) == 2
+    assert nag.stale_entries(loaded, unused, [own]) == [(loaded[0][1], "auth")]
+    assert nag.stale_entries(loaded, unused, [tmp_path / "absent.yaml"]) == []
+    assert nag.stale_entries(loaded, nag.Counter({(0, "auth"): 1}), [own]) == []

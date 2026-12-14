@@ -48,7 +48,6 @@ def ic(monkeypatch):
     monkeypatch.setenv("ALLOWED_CLIENTS", f"{QUICK},{COPILOT}")
     monkeypatch.setenv("CLIENT_NAMES", "quick,copilot-studio")
     monkeypatch.setenv("RESOURCE_PARAMETER", "/p/e/people-gateway/url")
-    monkeypatch.delenv("CLAIMS_PATH", raising=False)
     monkeypatch.setattr(mod, "_metadata", lambda: {"issuer": ISSUER, "jwks_uri": "x"})
     monkeypatch.setattr(mod, "_jwks", lambda: _Keys())
     monkeypatch.setattr(mod, "resource", lambda: URL)
@@ -306,41 +305,13 @@ def test_an_event_without_a_request_is_refused(ic):
     assert _refused(ic.handler({}))
 
 
-# ── claims from the Gateway's input (open question 1, the other answer) ──
+# ── claims come only from the verified token ──
 
 
-def test_claims_in_the_input_are_used_without_headers(ic, monkeypatch):
+def test_claims_in_the_input_never_stand_in_for_a_token(ic, monkeypatch):
+    # An old setting, or the Gateway putting claims in its input, changes nothing.
     monkeypatch.setenv("CLAIMS_PATH", "mcp.gatewayRequest.context.claims")
     event = _event(headers={}, context={"claims": _claims()})
-    caller = _forwarded(ic.handler(event))["params"]["arguments"]["caller"]
-    assert caller["sub"] == "6f1c-sub"
-
-
-def test_claims_in_the_input_are_checked_like_a_tokens(ic, monkeypatch):
-    monkeypatch.setenv("CLAIMS_PATH", "mcp.gatewayRequest.context.claims")
-    for bad in (
-        {"token_use": "id"},
-        {"client_id": "other"},
-        {"aud": "https://other"},
-        {"sub": ""},
-    ):
-        event = _event(headers={}, context={"claims": _claims(**bad)})
-        assert _refused(ic.handler(event)), bad
-
-
-def test_missing_claims_in_the_input_are_refused(ic, monkeypatch):
-    monkeypatch.setenv("CLAIMS_PATH", "mcp.gatewayRequest.context.claims")
-    # A valid token in the headers does not stand in for them.
-    assert _refused(ic.handler(_event(_token(), context=None)))
-
-
-@pytest.mark.parametrize(
-    "path", ["mcp.gatewayRequest.headers", "mcp.gatewayRequest.body.params.arguments"]
-)
-def test_claims_are_never_read_from_what_the_client_writes(ic, monkeypatch, path):
-    monkeypatch.setenv("CLAIMS_PATH", path)
-    event = _event(_token(), arguments={"pack_id": "p", **_claims()})
-    event["mcp"]["gatewayRequest"]["headers"] = _claims()
     assert _refused(ic.handler(event))
 
 

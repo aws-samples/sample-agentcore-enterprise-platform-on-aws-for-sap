@@ -6,7 +6,7 @@ and adds one use case. Each step is one action, and each checkpoint says what yo
 A use case can also have its own quickstart, with the steps for that use case:
 
 <!-- use-cases:begin quickstart -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/quickstart.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -27,7 +27,7 @@ A use case can also have its own quickstart, with the steps for that use case:
 | **AWS account** | Credentials that can create AWS Identity and Access Management (IAM) roles and the resources of the platform, the SAP layer and your use case |
 | **Region** | One where Amazon Bedrock AgentCore and your models are available |
 | **Model access** | In the Amazon Bedrock console for that Region: the Anthropic Claude Sonnet and Haiku models the platform uses, and any other model that your use case names |
-| **Your machine** | Python 3.13, Node.js 20.19+, 22.12+ or 24 with npm, AWS CLI v2, bash 4 or newer (macOS ships 3.2: `brew install bash`), git |
+| **Your machine** | Python 3.13 or newer (as `python3.13` or `python3`), Node.js 20.19+, 22.12+ or 24 with npm, AWS CLI v2, bash 4.4 or newer (macOS ships 3.2: `brew install bash`), git |
 | **SAP** | A **sandbox** client of SAP S/4HANA or SAP ECC, with:<br>- the OData (Open Data Protocol) services that your use case uses, active<br>- a System service user<br>- an HTTPS endpoint that AWS can reach, with a certificate from a publicly trusted certificate authority (CA).<br>Your SAP team's checklist: [SAP setup prerequisites](../../layers/sap/sap-setup.md#prerequisite-decisions) |
 | **People** | Someone in your SAP team on call |
 
@@ -47,48 +47,39 @@ pip install -r requirements.txt
 
 This writes `platform.yaml` from the `greenfield` preset, checks it and prints the stacks it
 will create. Open `platform.yaml` and set the project name, the environment and the Region.
+The preset starts in your shell's `AWS_REGION` when one is exported, as AWS CloudShell does.
+After that, `platform.yaml`'s `region` is where everything deploys: a different exported
+`AWS_REGION` only gets a warning that names both.
 Outside the US, also set `agents.model_id` to an inference profile your Region serves, such
 as `eu.anthropic.claude-sonnet-4-6` in an EU Region or `global.anthropic.claude-sonnet-4-6`:
 the preset's `us.` profile works only in the US. `doctor` lists the ones your Region serves.
 
-Then add the SAP layer's check, one entry for your SAP system, and Cedar in `ENFORCE` mode.
-Merge each top-level key into the key that is already in the file:
+Step 3 adds the SAP layer's block when your use case needs it.
 
-```yaml
-gateway:
-  interceptor_extensions:
-    - path: layers/sap/sap_check
-      target_prefixes: [sap-]
-      request_headers: true
-
-security:
-  cedar:
-    enabled: true
-    mode: ENFORCE
-
-layers:
-  sap:
-    systems:
-      s4:
-        system_role: sandbox
-        base_url: https://<sap-host>/sap/opu/odata/sap/
-        client: "100"
-        secret_name: <project>-<env>/sap/s4
-```
-
-[The SAP layer](../../layers/sap/walkthrough.md#enable) explains each key.
-
-![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, and the use case's own block](platform-yaml-map.drawio.png)
+![Which part owns each block of platform.yaml: the platform's settings, the SAP layer's systems and access, the optional knowledge layer's check and block, and the use case's own block](platform-yaml-map.drawio.png)
 
 ## 3. Add a use case
 
 Choose a use case. One in the [catalog](../../use-cases/README.md#catalog) lives in its own
-repository, so install it into this checkout first with `usecase add`
-([Installing a sample use case](../../use-cases/README.md#installing-a-sample-use-case)). Its page says what to add to `platform.yaml`: its entry under `use_cases:`, its access row
-under `layers.sap.access`, and any interceptor check of its own.
+repository: `usecase add` installs it into this checkout
+([Installing a sample use case](../../use-cases/README.md#installing-a-sample-use-case)). One
+already in this checkout's `use-cases/` folder (`./scripts/deploy.sh usecase list` shows
+them) needs `usecase enable`:
+
+```bash
+./scripts/deploy.sh usecase enable <name>
+```
+
+Both commands add the use case's entries to `platform.yaml`: its entry under `use_cases:` and
+its access row under `layers.sap.access`. When the file has no SAP layer yet, they first add the
+layer's block from `layers/sap/platform.example.yaml`: its check, Cedar in `ENFORCE` mode and one
+sandbox system, `s4`. They never change a value already in the file, and they list the values
+left to set. Set `layers.sap.systems.s4.base_url` to your SAP host and `client` to your SAP
+client. [The SAP layer](../../layers/sap/walkthrough.md#enable) explains each key. A use case's
+page lists anything else it needs.
 
 <!-- use-cases:begin enable -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/walkthrough.md#enable) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../../use-cases/claude-3p-on-bedrock/README.md#quick-start) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../../use-cases/hello-sap/walkthrough.md#enable-build-verify) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -153,8 +144,11 @@ deployment contains.
 
 It removes the stacks. It reports, but keeps, the log groups, the secrets that `deploy.sh`
 created itself, and any bucket that is not empty. `--yes` deletes those too. It never deletes
-the SAP secret. Each use case says what else it leaves behind
-([Clean up](../PLATFORM_GUIDE.md#clean-up)).
+the SAP secret. Each layer and use case says what else it leaves behind
+([Clean up](../PLATFORM_GUIDE.md#clean-up)). If you turned on the knowledge layer, its data
+sources stop the destroy until you turn their deletion protection off, and it keeps its
+certificate bucket, that bucket's access log bucket and each connector's secret
+([Limits](../../layers/knowledge/walkthrough.md#limits)).
 
 ## Next steps
 

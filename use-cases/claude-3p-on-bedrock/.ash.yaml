@@ -53,3 +53,7 @@ global_settings:
     path: use-cases/claude-3p-on-bedrock/stack.py
     reason: "RELEASE_KEY_FPR is the fingerprint of Anthropic's public GPG release key (downloads.claude.ai/keys/claude-code.asc), which the build uses to verify the Claude Code binary. A public key fingerprint, not a secret; the line carries gitleaks:allow."
     expiration: '2027-11-01'
+  - rule_id: SECRET-SECRET-KEYWORD
+    path: use-cases/claude-3p-on-bedrock/fixtures/contract/claude-3p-on-bedrock-vpc-cidr.yaml
+    reason: 'Contract fixture: each client_secret_name is a Secrets Manager NAME (agentcore/idp-client-secret, claude-3p/entra-oidc), not a value.'
+    expiration: '2027-11-01'

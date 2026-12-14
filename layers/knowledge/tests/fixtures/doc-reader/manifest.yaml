@@ -1,0 +1,8 @@
+# A use case that reads one knowledge base from a chat client; tests only.
+name: doc-reader
+owner: tests
+summary: Read one knowledge base through the Gateway.
+platform_interface: 3
+requires: [auth, gateway, layer-knowledge]
+stacks: [uc-doc-reader]
+gateway_clients: [{name: agent, scopes: [read]}]

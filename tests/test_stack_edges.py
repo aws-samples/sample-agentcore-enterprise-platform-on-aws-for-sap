@@ -16,10 +16,11 @@ import sys
 from pathlib import Path
 
 import aws_cdk as cdk
+import pytest
+from app_synth import synth_app
 from aws_cdk import aws_ssm as ssm
 
 from infra_utils import stack_edges
-from tests.app_synth import synth_app
 
 REPO = Path(__file__).resolve().parents[1]
 PREFIX = "agentcore-workshop-dev"
@@ -102,7 +103,12 @@ def test_policy_stacks_are_chained_in_an_order_the_edges_allow():
 
 # ── Synthesized ──
 
-HELLO_SAP = REPO / "tests/fixtures/contract/hello-sap.yaml"
+# A real use case on a real layer: these two skip once either folder is deleted.
+HELLO_SAP = REPO / "use-cases/hello-sap/fixtures/contract/hello-sap.yaml"
+needs_hello_sap = pytest.mark.skipif(
+    not all((REPO / d).is_dir() for d in ("use-cases/hello-sap", "layers/sap")),
+    reason="use-cases/hello-sap or layers/sap is not installed",
+)
 
 
 def graph(out: Path) -> dict[str, set[str]]:
@@ -171,10 +177,12 @@ def assert_resolving_reads_changes_no_template(config: str, tmp_path: Path) -> N
         assert t.read_text() == (tmp_path / "cdk.out" / t.name).read_text(), t.name
 
 
+@needs_hello_sap
 def test_resolving_templates_for_their_reads_changes_no_template(tmp_path):
     assert_resolving_reads_changes_no_template(HELLO_SAP.read_text(), tmp_path)
 
 
+@needs_hello_sap
 def test_a_use_case_on_a_layer_waits_for_the_layer_and_what_it_reads():
     result, out = synth_app(HELLO_SAP)
     assert result.returncode == 0, result.stderr[-3000:]
@@ -184,7 +192,7 @@ def test_a_use_case_on_a_layer_waits_for_the_layer_and_what_it_reads():
 
 
 def test_a_requires_entry_the_footprint_lacks_is_refused_not_dropped(tmp_path):
-    from tests.test_layers import FIXTURES, synth
+    from test_layers import FIXTURES, synth
 
     result = synth(
         tmp_path,

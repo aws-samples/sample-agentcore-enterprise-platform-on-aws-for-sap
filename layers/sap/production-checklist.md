@@ -66,6 +66,10 @@ What `deployment.mode: production` requires (`infra_utils/platform_config.py`):
 - an explicit `gateway.web_search`
 - `observability.transaction_search`, `observability.alarms` and `observability.alarm_email`
 
+The SAP layer adds its own: no SAP tool in `security.egress_unscanned_responses`, because what an
+SAP tool returns is SAP data and the egress guardrail must scan it. Outside production the layer
+only warns at synth.
+
 The two guardrail settings are off by default, because each one adds Amazon Bedrock Guardrails
 charges to every model or tool call. Production turns them on. A setting that the mode does not
 require is still your decision: read each one in [docs/PLATFORM_YAML.md](../../docs/PLATFORM_YAML.md).

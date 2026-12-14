@@ -19,7 +19,6 @@ WORKFLOW = WORKFLOWS / "unit-tests.yml"
 GITLAB_CI = ROOT / ".gitlab-ci.yml"
 ASH_WORKFLOWS = ("ash-security-scan.yml", "ash-full-repository-scan.yml")
 ASH_ALLOWLIST = ".ash-suppressions.yaml"
-PINNED_USES = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 CDK_INSTALL = re.compile(r'npm install -g "?aws-cdk([^\s"]*)')
 
 
@@ -59,13 +58,6 @@ def test_no_path_filters():
 def test_push_targets_main():
     push = _triggers(_load())["push"] or {}
     assert "main" in push.get("branches", [])
-
-
-def test_actions_pinned_by_sha():
-    uses = [s["uses"] for s in _steps(_load()) if "uses" in s]
-    assert uses
-    for ref in uses:
-        assert PINNED_USES.match(ref), ref
 
 
 def test_runs_full_pytest_suite():

@@ -9,7 +9,7 @@ Two kinds of target, and the choice is usually obvious:
 | | Built-in connector | Lambda target | OpenAPI target |
 |---|---|---|---|
 | You write | nothing | a Lambda handler + tool schema | an OpenAPI spec |
-| Good for | capabilities AWS already operates (web search) | your APIs, your data, your business logic | an existing HTTP API |
+| Good for | capabilities AWS already operates (web search, Amazon Bedrock knowledge bases) | your APIs, your data, your business logic | an existing HTTP API |
 | Credentials | none — the gateway's AWS Identity and Access Management (IAM) role | whatever your Lambda needs | an AgentCore Identity credential provider (API key or OAuth) |
 | Example in this repo | `web-search` (`stacks/gateway_stack.py`) | `sample-tool` (`tools/sample_tool/`) | `tests/fixtures/openapi/sample.json` |
 
@@ -54,11 +54,15 @@ web_search.add_property_override(
 
 Three details that are easy to get wrong:
 
-1. **The connector config goes through `add_property_override`.** The L1
-   construct's property mapping predates connector targets. If you pass the
-   key in `target_configuration`, the mapping drops it without an error. The target then deploys
-   with no connector and the tool never appears. A test
-   (`tests/test_web_search_target.py`) guards this.
+1. **The connector config must reach the template.** Older versions of the L1
+   construct do not know connector targets and drop a `connector` key in
+   `target_configuration` without an error. The target then deploys with
+   no connector and the tool never appears. With `aws-cdk-lib` 2.277, the
+   key survives synth, and a layer's `bedrock-knowledge-bases` connector
+   targets set it in `target_configuration`. The web-search target still sets it with
+   `add_property_override`, which works on every version, and
+   `tests/test_web_search_target.py` guards it. Either way, have a synth test
+   assert `TargetConfiguration.Mcp.Connector` in the template.
 2. **The gateway role needs the connector's own action.** For web search that is
    `bedrock-agentcore:InvokeWebSearch` on the service-owned ARN
    `arn:aws:bedrock-agentcore:<region>:aws:tool/web-search.v1` — note the

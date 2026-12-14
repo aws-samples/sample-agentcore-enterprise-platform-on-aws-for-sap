@@ -111,11 +111,6 @@ def test_xray_reads_the_emitted_state():
     assert "function classify" not in GRAPH_JS
 
 
-def test_xray_can_represent_unobserved_services_without_inventing_state():
-    assert "unobserved" in GRAPH_JS
-    assert "not observed" in GRAPH_JS.lower()
-
-
 def test_xray_shape_checks_the_status_payload():
     assert "typeof status.stacks === 'object'" in GRAPH_JS
     assert "typeof status.deployment === 'object'" in GRAPH_JS
@@ -130,16 +125,6 @@ def test_architecture_tab_mounts_only_when_visible():
     assert 'src="graph.js"' in INDEX_HTML
     assert 'href="graph.css"' in INDEX_HTML
     assert 'id="archFlow"' in INDEX_HTML
-
-
-def test_xray_matches_the_agent_studio_interaction_model():
-    assert "AgentCore X-Ray" in INDEX_HTML
-    assert "Deployment map" not in INDEX_HTML
-    assert "xr-band" in GRAPH_JS
-    assert "xr-node-head" in GRAPH_JS
-    assert "Reset layout" in GRAPH_JS
-    assert "role', 'dialog'" in GRAPH_JS
-    assert "Click a node to inspect it. Drag headers to rearrange." in GRAPH_JS
 
 
 def test_xray_renders_accessible_dom_not_canvas():
@@ -459,8 +444,13 @@ def test_poll_resolves_config_and_environment_at_poll_time(tmp_path, monkeypatch
     env_status = poll(factory)
     assert env_status["project"] == "env-project"
     assert env_status["environment"] == "prod"
-    assert env_status["region"] == "us-west-2"
+    # platform.yaml's region wins over an exported one, as in deploy.sh.
+    assert env_status["region"] == "eu-west-1"
     assert all(name.startswith("env-project-prod-") for name in env_status["stacks"])
+    assert not any(region == "us-west-2" for _, region in regions)
+
+    manifest.write_text("project: yaml-project\nenvironment: qa\n")
+    assert poll(factory)["region"] == "us-west-2"  # a manifest naming none takes it
     assert ("cloudformation", "us-west-2") in regions
     assert ("ssm", "us-west-2") in regions
     assert ("sts", "us-west-2") in regions

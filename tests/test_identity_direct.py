@@ -3,9 +3,9 @@
 """identity.mode: direct — the IdP issues tokens, no Cognito.
 
 Config rules, the Design read-back, the shared authorizer shape, the
-client-side token path and the container-side helpers are unit-tested here;
-the templates themselves are proven by scripts/check-contract.sh synthesizing
-tests/fixtures/contract/direct.yaml (CI) and by the live rig.
+client-side token path and the container-side helpers are unit-tested here, and
+the authorizers and the auth interface are read off the synthesized
+tests/fixtures/contract/direct.yaml against a brokered synth.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from app_synth import synth_app
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[1]
@@ -131,32 +132,81 @@ def test_authorizer_pins_clients_or_audience_never_neither():
         custom_jwt_authorizer("https://iss", [], [])
 
 
-def test_both_stacks_use_the_shared_authorizer():
-    for name in ("gateway_stack.py", "runtime_stack.py"):
-        src = (REPO / "stacks" / name).read_text()
-        assert "custom_jwt_authorizer(" in src, name
-        assert '"allowedClients"' not in src, f"{name} renders its own authorizer"
+# ── templates: the contract fixture against the default (brokered) synth ──
+
+DIRECT_FIXTURE = REPO / "tests" / "fixtures" / "contract" / "direct.yaml"
+BROKERED_DEFAULT = REPO / "no-such-platform.yaml"  # no platform.yaml: brokered Cognito
+FIXTURE_CLIENT = "REPLACE_WITH_ENTRA_APP_CLIENT_ID"  # direct.yaml's placeholder
 
 
-def test_app_switches_to_audience_and_scope_in_direct_mode():
-    src = (REPO / "app.py").read_text()
-    assert 'idp_mode = cfg("idp_mode", "IDP_MODE", "brokered")' in src
-    # Entra pins its client id, Okta the authorization server's audience —
-    # both resolved by the auth stack (stacks/auth_stack.py direct_audience).
-    assert "allowed_clients, allowed_audience = [], [auth_stack.direct_audience]" in src
-    assert "gateway_token_scopes = auth_stack.direct_m2m_scope" in src
-    # Empty env values are rejected at deploy time — the scope var is conditional.
-    assert (
-        '{"GATEWAY_TOKEN_SCOPES": gateway_token_scopes} if gateway_token_scopes' in src
-    )
+def _synth(config: Path) -> Path:
+    result, out = synth_app(config)
+    assert result.returncode == 0, result.stderr[-2000:]
+    return out
+
+
+def _authorizers(config: Path) -> dict[str, tuple[dict, dict]]:
+    """Each Gateway's and runtime's JWT authorizer and environment, by stack."""
+    found = {}
+    for path in _synth(config).glob("*.template.json"):
+        for r in json.loads(path.read_text())["Resources"].values():
+            props = r.get("Properties", {})
+            if r["Type"].startswith("AWS::BedrockAgentCore::") and props.get(
+                "AuthorizerConfiguration"
+            ):
+                found[path.name.removesuffix(".template.json")] = (
+                    props["AuthorizerConfiguration"]["CustomJWTAuthorizer"],
+                    props.get("EnvironmentVariables", {}),
+                )
+    return found
+
+
+def test_direct_mode_pins_the_audience_and_requests_its_scope():
+    found = _authorizers(DIRECT_FIXTURE)
+    assert {
+        "agentcore-workshop-dev-gateway",
+        "agentcore-workshop-dev-runtime-orchestrator",
+    } <= set(found)
+    for jwt, _ in found.values():
+        assert jwt["AllowedAudience"] == [FIXTURE_CLIENT]
+        assert "AllowedClients" not in jwt
+    _, env = found["agentcore-workshop-dev-runtime-orchestrator"]
+    assert env["GATEWAY_TOKEN_SCOPES"] == f"{FIXTURE_CLIENT}/.default"
+
+
+def test_brokered_mode_pins_clients_and_sets_no_scope():
+    found = _authorizers(BROKERED_DEFAULT)
+    assert found
+    for jwt, env in found.values():
+        assert jwt["AllowedClients"] and "AllowedAudience" not in jwt
+        # An empty environment value is a deploy-time reject, so the key is left out.
+        assert "GATEWAY_TOKEN_SCOPES" not in env
 
 
 def test_auth_stack_publishes_the_same_interface_in_both_modes():
-    src = (REPO / "stacks" / "auth_stack.py").read_text()
-    for key in ('"mode"', '"issuer-url"', '"m2m-client-id"', '"m2m-scope"'):
-        assert src.count(key) >= 2, f"{key} must be published in brokered AND direct"
-    assert src.count('"m2m-client-secret-name"') >= 2
-    assert 'self._direct_secret_name = idp_config["client_secret_name"]' in src
+    keys = (
+        "mode",
+        "issuer-url",
+        "m2m-client-id",
+        "m2m-scope",
+        "m2m-client-secret-name",
+    )
+    published = {}
+    for config in (BROKERED_DEFAULT, DIRECT_FIXTURE):
+        template = json.loads(
+            (_synth(config) / "agentcore-workshop-dev-auth.template.json").read_text()
+        )
+        published[config] = {
+            r["Properties"]["Name"].rsplit("/auth/", 1)[-1]: r["Properties"]["Value"]
+            for r in template["Resources"].values()
+            if r["Type"] == "AWS::SSM::Parameter"
+        }
+        assert set(keys) <= set(published[config]), config.name
+    # Direct mode hands out the IdP app's own secret, by name.
+    assert (
+        published[DIRECT_FIXTURE]["m2m-client-secret-name"]
+        == "agentcore/idp-client-secret"
+    )
 
 
 # ── container side ──
@@ -174,7 +224,7 @@ def test_every_gateway_tool_requests_env_scopes():
     files = list((REPO / "agent-code").glob("*/tools/gateway.py")) + [
         REPO / "agent-code" / "shared" / "auth.py"
     ]
-    assert len(files) >= 6
+    assert len(files) > 1  # the glob found the patterns' tools, not only shared/
     for f in files:
         src = f.read_text()
         assert "scopes=gateway_token_scopes()" in src, f

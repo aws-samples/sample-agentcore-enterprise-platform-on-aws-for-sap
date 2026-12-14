@@ -9,8 +9,9 @@ import aws_cdk as cdk
 import pytest
 from aws_cdk.assertions import Template
 
+from dashboard import monitor
 from dashboard.monitor import SAFE_EXPORT_STACK_OUTPUTS, safe_stack_outputs
-from infra_utils.platform_config import UseCaseManifest
+from infra_utils.platform_config import PLATFORM_INTERFACE_VERSION, UseCaseManifest
 from infra_utils.public_outputs import secret_public_outputs
 
 
@@ -36,14 +37,25 @@ def test_a_declared_output_that_resolves_a_secret_is_refused():
     assert secret_public_outputs(templates, ["Url"]) == []
 
 
-def test_only_declared_use_case_outputs_are_printed_or_exported():
+def test_only_declared_use_case_outputs_are_printed_or_exported(monkeypatch):
+    tenant = UseCaseManifest.model_validate(
+        {
+            "name": "tenant-a",
+            "owner": "x",
+            "summary": "s",
+            "platform_interface": PLATFORM_INTERFACE_VERSION,
+            "stacks": ["uc-tenant-a"],
+            "public_outputs": ["Greeting"],
+        }
+    )
+    monkeypatch.setattr(monitor, "discover_use_cases", lambda: {"tenant-a": tenant})
     outputs = [
         {"OutputKey": "Greeting", "OutputValue": "hello"},
         {"OutputKey": "ExportsOutputRefSecret", "OutputValue": "s3cr3t"},
     ]
-    assert safe_stack_outputs("uc-hello-platform", outputs) == {"Greeting": "hello"}
+    assert safe_stack_outputs("uc-tenant-a", outputs) == {"Greeting": "hello"}
     assert safe_stack_outputs(
-        "uc-hello-platform", outputs, allowlist=SAFE_EXPORT_STACK_OUTPUTS
+        "uc-tenant-a", outputs, allowlist=SAFE_EXPORT_STACK_OUTPUTS
     ) == {"Greeting": "hello"}
     assert safe_stack_outputs("uc-no-such-stack", outputs) == {}
 

@@ -11,6 +11,9 @@
 #   scripts/check-security.sh                     all four
 #   scripts/check-security.sh source|templates|cdk-nag|gitleaks
 #
+# ASH_EXTRA_CONFIG (an .ash.yaml whose suppressions are merged in) and GITLEAKS_CONFIG
+# (the gitleaks config, default .gitleaks.toml) are paths relative to the repository.
+#
 # Needs ash (the version .gitlab-ci.yml pins), grype, syft and cfn_nag_scan on
 # PATH, gitleaks, and cdk-nag in $PY. ASH reports a missing grype or syft as
 # MISSING and a missing cfn-nag as PASSED, both of which pass silently, so the ASH
@@ -51,21 +54,22 @@ trap '[ -z "$WORK" ] || rm -rf "$WORK"' EXIT
 
 # The ASH config to scan with: .ash.yaml, plus the suppressions of each use case's and
 # layer's own .ash.yaml (for its files and stack templates, so deleting the folder takes
-# them with it) and of internal/.ash.yaml when a checkout has it (paths never published),
-# the way internal/.gitleaks.toml extends .gitleaks.toml.
+# them with it) and of $ASH_EXTRA_CONFIG when set: a checkout's own suppressions for
+# paths it never publishes, the way $GITLEAKS_CONFIG may extend .gitleaks.toml.
 ash_config() {
     local merged="$REPO/.ash/config-merged.yaml"
     mkdir -p "$REPO/.ash"
-    "$PY" -B - "$REPO" "$merged" <<'PYEOF' || return 1
+    "$PY" -B - "$REPO" "$merged" "${ASH_EXTRA_CONFIG:-}" <<'PYEOF' || return 1
 import sys
 from pathlib import Path
 
 import yaml
 
-repo, out = Path(sys.argv[1]), sys.argv[2]
+repo, out, more = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 config = yaml.safe_load((repo / ".ash.yaml").read_text())
 extra = sorted(repo.glob("use-cases/*/.ash.yaml")) + sorted(repo.glob("layers/*/.ash.yaml"))
-extra += [p for p in [repo / "internal" / ".ash.yaml"] if p.is_file()]
+if more:
+    extra.append(repo / more)  # a missing file is an error, not a silent skip
 for path in extra:
     more = yaml.safe_load(path.read_text())["global_settings"]["suppressions"]
     config["global_settings"]["suppressions"].extend(more)
@@ -140,15 +144,27 @@ templates_scan() {
 cdk_nag_scan() {
     synth_templates || return 1
     mkdir -p .ash/cdk-nag
-    "$PY" -B scripts/check_cdk_nag.py \
+    # An expired suppression is a warning unless CDK_NAG_FAIL_ON_EXPIRED=1 (the
+    # owners' CI sets it, so a re-review date never turns a fork's CI red).
+    local strict=()
+    [ "${CDK_NAG_FAIL_ON_EXPIRED:-0}" = "1" ] && strict=(--fail-on-expired)
+    # A scan narrowed to some owners' fixtures judges only their own entries stale:
+    # another owner's entry matches stacks or settings those fixtures never build.
+    # Named even when the owner has no file, so no other owner's entry is judged.
+    local config owner
+    for config in ${TEMPLATE_CONFIGS:-}; do
+        owner="${config%%/fixtures/*}"
+        [ "$owner" = tests ] && owner=.
+        strict+=(--stale-from "$owner/.cdk-nag.yaml")
+    done
+    "$PY" -B scripts/check_cdk_nag.py "${strict[@]}" \
         --report .ash/cdk-nag/findings.json "$WORK/templates"
 }
 
 gitleaks_scan() {
-    # internal/.gitleaks.toml extends the root config with the fork's allowlists.
-    local config=.gitleaks.toml
-    [ -f internal/.gitleaks.toml ] && config=internal/.gitleaks.toml
-    gitleaks git . --config "$config" --redact --no-banner
+    # $GITLEAKS_CONFIG may name a config that extends .gitleaks.toml with a checkout's
+    # own allowlists.
+    gitleaks git . --config "${GITLEAKS_CONFIG:-.gitleaks.toml}" --redact --no-banner
 }
 
 case "${1:-all}" in

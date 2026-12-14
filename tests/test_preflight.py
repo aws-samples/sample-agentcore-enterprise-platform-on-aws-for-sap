@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import infra_utils.platform_config as pc
 from scripts.preflight import (
     CommandResult,
     CommandRunner,
@@ -17,6 +18,15 @@ from scripts.preflight import (
 )
 
 ACCOUNT = "111122223333"
+DEMO_LAYERS = Path(__file__).resolve().parent / "fixtures" / "platform" / "layers"
+
+
+@pytest.fixture
+def demo_layer(monkeypatch) -> None:
+    """The tests' own layer, `demo`, as the installed layers, so a manifest may enable it."""
+    monkeypatch.setattr(
+        pc, "discover_layers", lambda *_: pc._discover(DEMO_LAYERS, pc.LayerManifest)
+    )
 
 
 @pytest.fixture
@@ -58,6 +68,9 @@ class FakeRunner:
                 f"{ACCOUNT}\tarn:aws:sts::{ACCOUNT}:assumed-role/EbaOperator/session",
             ),
             ("aws", "configure", "get"): CommandResult(0, "us-east-1"),
+            ("aws", "secretsmanager", "describe-secret"): CommandResult(
+                0, '{"Name": "x", "VersionIdsToStages": {"v1": ["AWSCURRENT"]}}'
+            ),
             ("aws", "secretsmanager", "get-secret-value"): CommandResult(0, "32"),
             ("aws", "bedrock", "get-inference-profile"): CommandResult(
                 0, f"arn:aws:bedrock:us-east-1:{ACCOUNT}:inference-profile/test"
@@ -119,7 +132,7 @@ def test_preflight_passes_with_read_only_calls(
     output = capsys.readouterr().out
     assert result == 0
     assert f"matches pinned account {ACCOUNT}" in output
-    assert "agentcore/test-idp is readable and non-empty" in output
+    assert "agentcore/test-idp exists and is non-empty" in output
     assert "is discoverable from us-east-1" in output
     assert "No AWS resources were changed." in output
     _assert_read_only_aws_calls(runner.calls)
@@ -133,7 +146,7 @@ def test_preflight_fails_on_missing_secret_without_printing_a_value(
             (
                 "aws",
                 "secretsmanager",
-                "get-secret-value",
+                "describe-secret",
             ): CommandResult(254, stderr="ResourceNotFoundException")
         }
     )
@@ -149,16 +162,16 @@ def test_preflight_fails_on_missing_secret_without_printing_a_value(
 
 
 def test_preflight_checks_every_secret_a_layer_or_use_case_names(
-    tmp_path: Path, capsys
+    tmp_path: Path, capsys, demo_layer
 ) -> None:
     """A layer's or use case's `secret_name` / `*_secret_name` is a secret the operator
-    creates (the SAP layer's system secret, for one): doctor checks it exists, and core
-    names no layer to do it."""
+    creates (a layer's system secret, for one): doctor checks it exists, and core names
+    no layer to do it."""
     path = _manifest(tmp_path)
     path.write_text(
         path.read_text(encoding="utf-8")
         + """layers:
-  sap:
+  demo:
     systems:
       s4: {secret_name: lab/sap/s4, unattended: {secret_name: lab/sap/s4-m2m}}
 """,
@@ -169,7 +182,7 @@ def test_preflight_checks_every_secret_a_layer_or_use_case_names(
             (
                 "aws",
                 "secretsmanager",
-                "get-secret-value",
+                "describe-secret",
             ): CommandResult(254, stderr="ResourceNotFoundException")
         }
     )
@@ -180,7 +193,7 @@ def test_preflight_checks_every_secret_a_layer_or_use_case_names(
     assert result == 1
     assert "lab/sap/s4 does not exist" in output
     assert "lab/sap/s4-m2m does not exist" in output
-    assert "layers.sap.systems.s4.secret_name" in output
+    assert "layers.demo.systems.s4.secret_name" in output
     assert "no pre-created secret is required" not in output
     _assert_read_only_aws_calls(runner.calls)
     # A use case's `<what>_secret_name` counts too; other keys and empty values don't.
@@ -250,7 +263,7 @@ migration:
 
 
 _NOT_FOUND = {
-    ("aws", "secretsmanager", "get-secret-value"): CommandResult(
+    ("aws", "secretsmanager", "describe-secret"): CommandResult(
         254, stderr="ResourceNotFoundException"
     )
 }
@@ -283,6 +296,73 @@ migration:
     return manifest
 
 
+def test_read_only_access_checks_secrets_without_reading_a_value(
+    tmp_path: Path, capsys, demo_layer
+) -> None:
+    # ReadOnlyAccess allows DescribeSecret but not GetSecretValue: a declared
+    # runtime secret is never read, and the IdP secret's value check only warns.
+    path = _manifest(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "layers:\n  demo:\n    systems:\n      s4: {secret_name: lab/sap/s4}\n",
+        encoding="utf-8",
+    )
+    runner = FakeRunner(
+        {
+            ("aws", "secretsmanager", "get-secret-value"): CommandResult(
+                254, stderr="AccessDeniedException"
+            )
+        }
+    )
+
+    result = _preflight(path, runner, tmp_path).run_secrets_only()
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "lab/sap/s4 exists in us-east-1" in output
+    assert "it is not checked for an empty value" in output
+    reads = [
+        c
+        for c in runner.calls
+        if c[:3] == ("aws", "secretsmanager", "get-secret-value")
+    ]
+    assert [c[4] for c in reads] == ["agentcore/test-idp"]
+
+
+@pytest.mark.parametrize(
+    "described, message",
+    [
+        ('{"VersionIdsToStages": {}}', "has no value yet"),
+        (
+            '{"DeletedDate": "2026-12-01", "VersionIdsToStages": {"v": ["AWSCURRENT"]}}',
+            "is scheduled for deletion",
+        ),
+    ],
+)
+def test_a_secret_without_a_current_value_fails(
+    tmp_path: Path, capsys, described: str, message: str
+) -> None:
+    runner = FakeRunner(
+        {("aws", "secretsmanager", "describe-secret"): CommandResult(0, described)}
+    )
+
+    result = _preflight(_manifest(tmp_path), runner, tmp_path).run_secrets_only()
+
+    assert result == 1
+    assert f"agentcore/test-idp {message}" in capsys.readouterr().out
+
+
+def test_an_empty_idp_secret_fails(tmp_path: Path, capsys) -> None:
+    runner = FakeRunner(
+        {("aws", "secretsmanager", "get-secret-value"): CommandResult(0, "0")}
+    )
+
+    result = _preflight(_manifest(tmp_path), runner, tmp_path).run_secrets_only()
+
+    assert result == 1
+    assert "agentcore/test-idp is empty or binary" in capsys.readouterr().out
+
+
 def test_secrets_only_reports_missing_migration_secret_names(
     tmp_path: Path, capsys
 ) -> None:
@@ -294,7 +374,7 @@ def test_secrets_only_reports_missing_migration_secret_names(
 
     output = capsys.readouterr().out
     assert result == 1
-    assert "Missing or unreadable declared secrets:" in output
+    assert "Missing or unusable declared secrets:" in output
     assert "migration-test/eba/migration/JIRA_TOKEN" in output
     assert "migration-test/eba/migration/GIT_TOKEN" in output
     # Only the secret check runs: no local tool probes.
@@ -309,7 +389,7 @@ def test_secrets_only_reports_missing_idp_secret(tmp_path: Path, capsys) -> None
 
     output = capsys.readouterr().out
     assert result == 1
-    assert "Missing or unreadable declared secrets: agentcore/test-idp" in output
+    assert "Missing or unusable declared secrets: agentcore/test-idp" in output
 
 
 def test_secrets_only_passes_when_secrets_exist(tmp_path: Path, capsys) -> None:
@@ -320,7 +400,7 @@ def test_secrets_only_passes_when_secrets_exist(tmp_path: Path, capsys) -> None:
     ).run_secrets_only()
 
     assert result == 0
-    assert "All declared secrets are readable" in capsys.readouterr().out
+    assert "All declared secrets exist" in capsys.readouterr().out
 
 
 def test_secrets_only_can_skip_an_idp_secret_about_to_be_upserted(
@@ -343,6 +423,46 @@ def test_secrets_only_without_manifest_has_nothing_to_check(tmp_path: Path) -> N
 
     assert result == 0
     assert runner.calls == []
+
+
+def test_preflight_fails_bash_older_than_4_4(tmp_path: Path, capsys) -> None:
+    runner = FakeRunner(
+        {("bash", "--version"): CommandResult(0, "GNU bash, version 4.2.46(2)-release")}
+    )
+
+    result = _preflight(_manifest(tmp_path), runner, tmp_path).run()
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "[FAIL] Bash: GNU bash, version 4.2.46(2)-release" in output
+    assert "version 4.4+ is required" in output
+
+
+@pytest.mark.parametrize(
+    "version",
+    ["GNU bash, version 4.4.20(1)-release", "GNU bash, version 5.2.37(1)-release"],
+)
+def test_preflight_passes_bash_4_4_and_newer(
+    tmp_path: Path, capsys, version: str
+) -> None:
+    runner = FakeRunner({("bash", "--version"): CommandResult(0, version)})
+
+    result = _preflight(_manifest(tmp_path), runner, tmp_path).run()
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert f"[PASS] Bash: {version}" in output
+
+
+def test_deploy_bash_check_compares_minor_before_other_code() -> None:
+    script = (Path(__file__).resolve().parents[1] / "scripts" / "deploy.sh").read_text(
+        encoding="utf-8"
+    )
+    check = script.index("BASH_VERSINFO[1]")
+    assert check < script.index("export AWS_PAGER")
+    assert "bash 4.4 or newer" in script
+    assert "brew install bash" in script
+    assert "AWS CloudShell" in script
 
 
 def test_deploy_secret_gate_fails_closed_without_dependencies() -> None:
@@ -492,17 +612,22 @@ def test_a_us_model_in_an_eu_region_names_the_eu_profile(
     ) in capsys.readouterr().out
 
 
-def test_an_exported_region_that_contradicts_the_manifest_fails(
+def test_an_exported_region_that_contradicts_the_manifest_warns(
     tmp_path: Path, capsys, monkeypatch
 ) -> None:
-    # deploy.sh would deploy to the exported Region, not the one platform.yaml names.
+    # AWS CloudShell exports AWS_REGION; platform.yaml's region is the one used.
     monkeypatch.setenv("AWS_REGION", "us-west-2")
-    result = _preflight(_manifest(tmp_path), FakeRunner(), tmp_path).run()
-    assert result != 0
+    runner = FakeRunner()
+    result = _preflight(_manifest(tmp_path), runner, tmp_path).run()
+    out = capsys.readouterr().out
+    assert result == 0
+    assert "[WARN]" in out or "WARN" in out
     assert (
-        "AWS_REGION=us-west-2 is exported, but platform.yaml sets region: us-east-1"
-        in (capsys.readouterr().out)
-    )
+        "AWS_REGION=us-west-2 is exported, but platform.yaml sets region: us-east-1. "
+        "Using us-east-1"
+    ) in out
+    regional = [c for c in runner.calls if "--region" in c]
+    assert regional and all(c[c.index("--region") + 1] == "us-east-1" for c in regional)
 
 
 def test_too_few_iam_roles_left_fails_before_the_deploy(
@@ -516,3 +641,49 @@ def test_too_few_iam_roles_left_fails_before_the_deploy(
     )
     assert _preflight(_manifest(tmp_path), runner, tmp_path).run() != 0
     assert "990 of the account's 1000 roles are in use" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "version, ok", [((3, 13, 7), True), ((3, 14, 0), True), ((3, 12, 9), False)]
+)
+def test_python_3_13_or_newer_passes(tmp_path: Path, version, ok) -> None:
+    flight = Preflight(
+        _manifest(tmp_path),
+        runner=FakeRunner(),
+        which=_which,
+        python_version=version,
+        repo_root=tmp_path,
+    )
+    flight._check_local_tools()
+    assert bool(flight.reporter.failed) is not ok
+
+
+@pytest.mark.parametrize(
+    "model, looked_up",
+    [
+        (
+            "arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/a1b2",
+            "get-inference-profile",
+        ),
+        ("arn:aws:bedrock:us-east-1:111111111111:provisioned-model/abc", None),
+    ],
+)
+def test_a_model_arn_warns_instead_of_failing(tmp_path: Path, capsys, model, looked_up):
+    path = _manifest(tmp_path)
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(
+            "model_id: us.anthropic.claude-sonnet-4-6", f"model_id: {model}"
+        ),
+        encoding="utf-8",
+    )
+    runner = FakeRunner(
+        {("aws", "bedrock", "get-inference-profile"): CommandResult(254, stderr="x")}
+    )
+    flight = _preflight(path, runner, tmp_path)
+    assert flight._load_manifest()
+    flight._check_model()
+    out = capsys.readouterr().out
+    assert flight.reporter.failed == 0
+    assert model in out
+    bedrock = [c[2] for c in runner.calls if c[:2] == ("aws", "bedrock")]
+    assert bedrock == ([looked_up] if looked_up else [])

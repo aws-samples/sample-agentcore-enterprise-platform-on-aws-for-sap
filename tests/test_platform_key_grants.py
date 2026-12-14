@@ -66,6 +66,20 @@ def test_a_grant_through_dynamodb_and_s3_passes():
     assert _use_case(grant) == []
 
 
+def test_a_grant_through_secrets_manager_and_ssm_passes():
+    # A secret or SecureString sealed with a key the use case does not define.
+    def grant(stack, role, key):
+        role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["kms:Decrypt"],
+                resources=[key.key_arn],
+                conditions=_via("secretsmanager", "ssm"),
+            )
+        )
+
+    assert _use_case(grant) == []
+
+
 def test_another_service_or_a_wildcard_service_is_refused():
     def other(stack, role, key):
         role.add_to_policy(

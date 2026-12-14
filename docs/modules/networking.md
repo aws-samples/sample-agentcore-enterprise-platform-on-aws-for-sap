@@ -26,9 +26,9 @@ Off by default.
 
 | Resource | Details |
 |---|---|
-| VPC | `10.0.0.0/16` (or `security.vpc.cidr`), max 2 Availability Zones (AZs), 1 NAT gateway (one per AZ with `egress: nat_per_az` or in production mode); none of it with an imported `vpc_id` |
+| VPC | `security.vpc_cidr` (default `10.0.0.0/16`), max 2 Availability Zones (AZs), 1 NAT gateway (one per AZ with `egress: nat_per_az` or in production mode); none of it with an imported `vpc_id` |
 | Flow logs | Production mode only: all traffic to a CloudWatch log group, retention from `log_retention_days` |
-| Subnets | One public + one private (`PRIVATE_WITH_EGRESS`) `/24` per AZ |
+| Subnets | One public + one private (`PRIVATE_WITH_EGRESS`) `/24` per AZ, plus one Clients subnet per AZ with `security.client_subnets` |
 | Runtime security group | No inbound rules; egress limited to TCP 443 (every dependency — Amazon Bedrock, AgentCore, Secrets Manager, ECR, CloudWatch Logs — is HTTPS) |
 | Interface endpoints | Amazon Bedrock Runtime, Amazon Elastic Container Registry (ECR) (API + Docker), CloudWatch Logs, AgentCore Gateway (`com.amazonaws.<region>.bedrock-agentcore.gateway`) |
 | Gateway endpoint | S3 (free; ECR image layers are stored in S3) |
@@ -41,8 +41,10 @@ Off by default.
 | Key (platform.yaml) | Env var | Default | Effect |
 |---|---|---|---|
 | `security.networking` | `ENABLE_NETWORKING` | `false` | Creates the stack and puts runtimes in VPC mode |
+| `security.vpc_cidr` | `VPC_CIDR` | `10.0.0.0/16` | The VPC range: a private `/16` to `/20`. Pick it before the first deploy and keep it clear of every network that reaches the platform; changing it later replaces the VPC and everything in it |
+| `security.client_subnets` | `ENABLE_CLIENT_SUBNETS` | `false` | Adds one `/24` Clients subnet per AZ for machines people work on in the VPC (test desktop, bastion): internet through the NAT gateway, no public IPs. Publishes `/<project>/<env>/networking/client-subnet-ids` |
 | `security.org_id` | `ORG_ID` | *(empty)* | Renders the org-scoped endpoint policy; **without it the AgentCore endpoint is created with no policy at all** |
-| `security.vpc.cidr` | — | `10.0.0.0/16` | The created VPC's range, `/16` to `/22`. Pick a range your network does not already route (RISE with SAP needs ranges that do not overlap) |
+| `security.vpc.cidr` | — | *(empty)* | Created VPC: another way to set `security.vpc_cidr`, with the same rules (set one, or both to the same range). Imported VPC: its existing range. Pick a range your network does not already route (RISE with SAP needs ranges that do not overlap) |
 | `security.vpc.egress` | — | `nat` | `nat_per_az` adds a second NAT gateway, so one AZ failing does not cut the other's egress |
 | `security.vpc.vpc_id`, `private_subnet_ids` | — | *(empty)* | Use an existing VPC instead of creating one (below) |
 | `security.vpc.endpoints` | — | `core` | `none` (imported VPC only) when your network team runs central interface endpoints |

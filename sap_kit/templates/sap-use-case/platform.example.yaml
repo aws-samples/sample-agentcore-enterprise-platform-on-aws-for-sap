@@ -5,13 +5,37 @@
 # the stack from this file over one sandbox system, so it stays a working example.
 
 use_cases:
+  # {{^approvals}}
   {{name}}: {}           # the use case's own settings; stack.py reads none yet
+  # {{/approvals}}
+  # {{#approvals}}
+  # How many people approve each proposal before its write runs (stack.py).
+  {{name}}: {approvals_required: 1}
+  # {{/approvals}}
+# {{#approvals}}
+
+gateway:
+  # The SAP layer's check first, then {{name}}'s own, which lets through only the writes a
+  # person approved. sap_kit.approvals refuses a synth without it, or with it out of order.
+  interceptor_extensions:
+    - {path: layers/sap/sap_check, target_prefixes: [sap-], request_headers: true}
+    - {path: use-cases/{{name}}/{{module}}_check, target_prefixes: [sap-], request_headers: true}
+# {{/approvals}}
 
 layers:
   sap:
     access:
+      # {{^approvals}}
       # The operator sets this row: the most SAP access {{name}} may have. Its claim
       # (stack.py) may use less, never more. Read-only: name no write here. Name each
       # system it reads: `read: "*"` would take in every system, a production one or
       # one added later included, and the synth warns when it does.
       {{name}}: {read: [s4]}
+      # {{/approvals}}
+      # {{#approvals}}
+      # The operator sets this row: the most SAP access {{name}} may have. It reads s4 and
+      # creates and updates there; its check lets through only the writes a person approved,
+      # and only inside {{module}}_check/allowed.py. Name each system it reads: `read: "*"`
+      # would take in every system, a production one or one added later included.
+      {{name}}: {read: [s4], write: {s4: [create, update]}}
+      # {{/approvals}}

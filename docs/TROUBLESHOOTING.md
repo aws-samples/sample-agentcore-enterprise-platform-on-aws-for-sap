@@ -28,7 +28,7 @@ during development or a live workshop run, not a hypothetical.
 |---|---|
 | `declare: -A: invalid option` | [Bash 3.2](#the-script-dies-on-declare--a-invalid-option) |
 | Script freezes with no output | [npx CDK hang](#the-script-freezes-after-the-docker-check) |
-| `python3.13: NOT FOUND` | [Prerequisites](#python313-not-found) |
+| `Python 3.13 or newer NOT FOUND` | [Prerequisites](#python-313-or-newer-not-found) |
 | `AWS credentials invalid or expired` | [Credentials](#aws-credentials-invalid-or-expired) |
 | Deploy fails, no useful error | [CloudFormation events](#a-stack-fails-and-the-cdk-output-is-not-enough) |
 | `Another deployment holds the ... lock` | [Stale deployment lock](#another-deployment-holds-the-lock) |
@@ -41,6 +41,7 @@ during development or a live workshop run, not a hypothetical.
 | `batch-get-traces` returns nothing | [1% sampling](#aws-xray-batch-get-traces-returns-nothing-for-my-trace) |
 | Destroy fails on an export | [Teardown order](#destroy---stack-fails-with-export--cannot-be-deleted) |
 | Networking destroy fails on ENIs | [ENI drain](#destroying-the-networking-stack-fails-on-subnets-or-security-groups) |
+| Destroy fails on a knowledge base data source | [Deletion protection](#destroy-fails-on-a-data-source-with-deletion-protection) |
 | `enable_resource_policies` needs ORG_ID | [ORG_ID](#enable_resource_policiestrue-requires-an-aws-organizations-id) |
 | Model access denied / model not found | [Amazon Bedrock models](#amazon-bedrock-says-the-model-is-not-available-or-access-is-denied) |
 | Redeploy changed nothing | [Image tags](#i-changed-agent-code-and-the-redeploy-changed-nothing) |
@@ -76,13 +77,13 @@ on an old checkout. Meanwhile:
 npm install -g aws-cdk
 ```
 
-### python3.13 NOT FOUND
+### Python 3.13 or newer NOT FOUND
 
-The scripts require exactly `python3.13` on PATH (not `python3`). Install it,
-then rebuild the venv:
+The scripts need Python 3.13 or newer, as `python3.13` or as a `python3` that is
+3.13+ (`python3 --version`). Install one, then rebuild the venv with it:
 
 ```bash
-python3.13 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -461,6 +462,14 @@ aws ec2 describe-network-interfaces \
 
 NAT gateways and endpoints *do* delete, so the leftovers are not costing you
 anything meaningful while you wait.
+
+### Destroy fails on a data source with deletion protection
+
+Working as intended. The knowledge layer creates its Amazon Bedrock data sources with
+deletion protection on, so a destroy, or a build that removes or reorders a connector, fails
+on them. Turn deletion protection off for each data source you mean to delete, then run the
+destroy or build again. The commands are in the knowledge layer's
+[Limits](../layers/knowledge/walkthrough.md#limits).
 
 ### Deleting the observability stack does not disable Transaction Search
 

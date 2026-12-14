@@ -2,7 +2,7 @@
 
 Terms are defined in [Concepts](../../docs/start/concepts.md).
 
-![The whole architecture: the use case's poller reads SAP and makes one case per SAP document (SAP can also push events through the SAP layer's bus, which is optional), the agent runs on the platform, and every tool call passes the Gateway's checks on its way back to SAP](../../docs/start/architecture/architecture.light.drawio.png)
+![Quickstart architecture: the use cases on top, the platform on Amazon Bedrock AgentCore below them, then the SAP layer and the optional knowledge layer. A use case's agent runs on Runtime and calls every tool through the Gateway, whose run checks and Policy come before the SAP access check and the AWS for SAP MCP Server. The use case's own function also reads SAP directly, and SAP can send events through the SAP layer's optional bus. The numbered steps are on the architecture page](../../docs/start/architecture/architecture.light.drawio.png)
 
 > Before you connect to an SAP system, review the
 > [SAP API Policy](https://help.sap.com/doc/sap-api-policy/latest/en-US/API_Policy_latest.pdf) and
@@ -45,7 +45,11 @@ SAP is reached two ways.
 In the federated topology the layer deploys on the platform side only: it needs the Gateway,
 which a workload account does not have ([Multi-account](../../docs/MULTI_ACCOUNT.md#limits-on-each-side)).
 
-Add the layer's check and one entry per SAP system to `platform.yaml`:
+Add the layer's check and one entry per SAP system to `platform.yaml`.
+`deploy.sh usecase enable <name>` and `deploy.sh usecase add` do this for you when a use case
+requires the layer and `platform.yaml` does not enable it yet: they merge
+[`platform.example.yaml`](platform.example.yaml), with one sandbox system and Cedar in
+`ENFORCE` mode, and list the values left to set. The block, with every system key:
 
 ```yaml
 gateway:
@@ -57,7 +61,7 @@ gateway:
 layers:
   sap:
     systems:
-      s4:                                   # at most 16 characters
+      s4:                                   # at most 29 characters
         system_role: sandbox                  # required: sandbox, development, quality, production
         base_url: https://<sap-host>/sap/opu/odata/sap/
         client: "100"
@@ -89,7 +93,7 @@ principal propagation. It reaches SAP as the SAP user that the person who starte
 to, with that user's own roles
 ([whose roles SAP checks](sap-setup.md#authorization-checks-in-sap)).
 
-![Whose identity SAP sees: the use case's workers and the service-account flows use the service user; obo uses the person who started the run in the console](sap-whose-identity.drawio.png)
+![Whose identity SAP sees: the use case's workers and the service-account flows use the service user; obo uses the person who started the run in a use case's app](sap-whose-identity.drawio.png)
 
 | `flow` | SAP runs as | What SAP receives | Secret | Also set |
 |---|---|---|---|---|
@@ -149,7 +153,9 @@ With `security.networking` off, the runtime runs in `PUBLIC` network mode and ha
 group, so SAP must be reachable from the internet. To limit where the runtime can connect, use
 the network path: routes, network ACLs and SAP's own inbound rules.
 SAP's endpoint needs a certificate from a publicly trusted certificate authority (CA), because the
-server verifies it. [Network paths](reference/network.md) covers BTP and SAP Cloud Connector.
+server verifies it and cannot be given an internal CA
+([internal CA](sap-setup.md#4-serve-https-smicm-strust)). [Network paths](reference/network.md)
+covers BTP and SAP Cloud Connector.
 
 ## Use case access
 
@@ -216,6 +222,10 @@ verify, because only a client that an SAP access claim names can make one.
 ## Troubleshooting
 
 [Failure modes](reference/failure-modes.md) lists the errors at config load and at synth, and
-the Gateway's refusals. For SAP's own 401, 403, 404 and 500 errors, see
+the Gateway's refusals. The check trusts its settings and each SAP access claim only when a stack
+deploy wrote them, so a hand-written `aws ssm put-parameter` under `/<project>/<env>/layers/sap/`
+refuses SAP calls until `./scripts/deploy.sh layer run sap rewrite` restores what the stacks define
+([hand-written claims](reference/use-case-access.md#hand-written-claims-and-settings)).
+For SAP's own 401, 403, 404 and 500 errors, see
 [sap-setup.md](sap-setup.md#troubleshooting-sap-errors). On a token flow, also see
 [sap-trust.md](sap-trust.md#troubleshooting-token-rejection).

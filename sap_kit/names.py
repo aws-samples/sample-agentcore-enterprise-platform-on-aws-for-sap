@@ -108,3 +108,56 @@ def checked(name: str, pattern: re.Pattern, limit: int, what: str) -> str:
             "platform.yaml."
         )
     return name
+
+
+def event_api_name(prefix: str, owner: str) -> str:
+    """The AppSync Events API `owner`'s runs are published on, `<prefix>-<owner>-run-events`.
+
+    Cut to the limit rather than refused: an API name need not be unique (the API id is
+    what everything uses), so a long prefix costs only readability.
+    """
+    name = f"{prefix}-{owner}-run-events"[:EVENT_API_NAME_MAX]
+    return checked(name, EVENT_API_NAME, EVENT_API_NAME_MAX, "Event API")
+
+
+def credential_provider_name(prefix: str, owner: str) -> str:
+    """The token-vault provider holding `owner`'s agent's Gateway client. Unique per
+    account and Region, like every provider in the shared vault."""
+    return checked(
+        f"{prefix}-{owner}-agent",
+        CREDENTIAL_PROVIDER_NAME,
+        CREDENTIAL_PROVIDER_NAME_MAX,
+        "Credential provider",
+    )
+
+
+def runtime_component(project: str, environment: str, component: str) -> str:
+    """`component` when RuntimeStack's runtime name for it fits.
+
+    The runtime is `<project>_<environment>_<component>`, hyphens as underscores. Every
+    other name RuntimeStack builds from the component (its role, its build functions) is
+    at most 14 characters longer, within those names' 64, so this is the one that binds.
+    """
+    checked(
+        f"{project}_{environment}_{component}".replace("-", "_"),
+        RUNTIME_NAME,
+        RUNTIME_NAME_MAX,
+        "Agent runtime",
+    )
+    return component
+
+
+#: Geographies whose inference profile serves every Region in them.
+FULL_GEOGRAPHIES = ("us", "eu")
+
+
+def inference_profile(base: str, region: str) -> str:
+    """`base` (`anthropic.claude-sonnet-5-5`, say) as the inference profile `region` serves:
+    `us.` or `eu.` there, `global.` elsewhere.
+
+    To keep inference inside another geography (`jp.`, `au.`), set `agents.model_id`.
+    """
+    from infra_utils.platform_config import REGION_GEO
+
+    geo = REGION_GEO.get(region)
+    return f"{geo}.{base}" if geo in FULL_GEOGRAPHIES else f"global.{base}"

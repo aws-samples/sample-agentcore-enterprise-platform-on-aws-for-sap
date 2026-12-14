@@ -68,7 +68,8 @@ launch, for the specific customer:
 
 Production mode fails validation if any of these are not configured: enterprise identity,
 networking, audit, resource policies, egress controls, guardrails, enforced Cedar
-authorization, model allow-listing, tracing, and monitored alarms. Its stateful resources
+authorization, model allow-listing, tracing, and monitored alarms. Resource policies need
+`security.org_id`, so the account must be in AWS Organizations. Its stateful resources
 are kept when the stack is removed. What happens to them then must follow the customer's
 approved retention and deletion plan.
 
@@ -82,10 +83,10 @@ Before you deploy:
 - **AWS credentials:** permission to create AWS Identity and Access Management (IAM), Amazon Cognito, Amazon Elastic Container Registry (ECR), AWS CodeBuild, Amazon Bedrock and Amazon Bedrock AgentCore resources. The deploy script validates them before it makes changes.
 - **Amazon Bedrock model access:** enable access to the model your agents use (default: Anthropic Claude) in the Amazon Bedrock console, in the Region you deploy to. Deployment succeeds without it, but every agent invocation then fails at runtime.
 - **Local tooling:**
-  - Python 3.13 (as `python3.13`);
+  - Python 3.13 or newer (as `python3.13`, or a `python3` that is 3.13+);
   - a Node.js LTS release that the AWS Cloud Development Kit (CDK) supports (20.19+, 22.12+, or 24), with npm;
   - AWS CLI v2;
-  - bash 4+ (macOS ships 3.2 — `brew install bash`).
+  - bash 4.4+ (macOS ships 3.2 — `brew install bash`).
 
   The script checks these, and installs the AWS CDK CLI if it is missing. A container runtime is **not** required, because agent images are built remotely in AWS CodeBuild. A container runtime is only useful to test an image locally.
 - **Region:** pick a Region where AgentCore and your chosen Amazon Bedrock model are available. The default is `us-east-1`.
@@ -156,7 +157,7 @@ One command creates the platform and every use case in the design. You can limit
 NON_INTERACTIVE=1 AWS_REGION=us-east-1 ./scripts/deploy.sh build
 
 # Use the guided run for explanations and checks after each module
-# The script needs bash 4 or newer. macOS includes bash 3.2.
+# The script needs bash 4.4 or newer. macOS includes bash 3.2.
 # Install a newer version with `brew install bash`, then run `bash scripts/deploy.sh ...`.
 ./scripts/deploy.sh workshop                        # Default profile: greenfield
 ./scripts/deploy.sh workshop --profile multi-agent  # Or migration|platform-team|security-focused
@@ -198,8 +199,8 @@ export AWS_PROFILE=<your-profile>   # Skip if you use default credentials
 ./scripts/deploy.sh verify
 
 # Invoke the deployed agent. Add --session <id> to continue a conversation.
-# (Ask the default orchestrator about its role, not its tools — it delegates
-# to sub-agents and deliberately has none of its own.)
+# (The default orchestrator has no tools and calls no sub-agent: it answers
+# from the model, so ask it about its role, not its tools.)
 python scripts/invoke.py "Hello! What kinds of tasks can you help with?"
 
 # Use the AG-UI protocol for agui-* patterns.
@@ -265,6 +266,13 @@ Destroy resources when you no longer need them.
 # Or destroy one stack.
 ./scripts/deploy.sh destroy --stack <stack-name>
 ```
+
+A full destroy then lists what the current `platform.yaml` cannot see and asks before it
+deletes it (`--yes` deletes without asking): stacks tagged with this deployment's project and
+environment, the secrets `deploy.sh` created outside CloudFormation, the log groups that
+CodeBuild and Lambda created, and the SSM parameters under `/<project>/<env>/`. It never takes
+what belongs to a deployment whose name starts with this one's, such as environment `dev-eu`
+when you destroy `dev`.
 
 Secrets you created yourself, such as an IdP client secret, stay in Secrets Manager. Each
 layer and use case lists, in its own documentation, what else it leaves behind. To turn off one

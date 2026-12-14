@@ -1,0 +1,12 @@
+# A use case for the platform tests: one stack that reads nothing, a Gateway client and
+# a public output, so a synth shows what the platform adds for an enabled use case.
+name: tenant-a
+owner: tests
+summary: Test use case with a Gateway client.
+platform_interface: 3
+requires: [auth, gateway]
+stacks: [uc-tenant-a]
+public_outputs: [Greeting]
+gateway_clients:
+  - name: machine
+    scopes: [read]

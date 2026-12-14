@@ -16,7 +16,10 @@ from __future__ import annotations
 import hashlib
 
 from sap_kit.names import (
+    HASH_LEN,
+    POLICY_NAME_MAX,
     RUNTIME_NAME,
+    RUNTIME_NAME_MAX,
     TOOL_NAME_MAX,
     TOOL_SEPARATOR,
     deployment_hash,
@@ -67,24 +70,44 @@ TARGET_PREFIX = "sap-"
 #: The targets' first name. The layer's check may list it beside TARGET_PREFIX while
 #: a deployment renames them, so no SAP call is unchecked in between.
 LEGACY_TARGET_PREFIX = "business-operations-sap-"
-#: Set when the targets were `business-operations-sap-<system>`, where Converse's
-#: 64-character tool names left 16. Kept, so a system name valid before the rename
-#: is valid after it and no other limit is ever the one that bites.
-SAP_SYSTEM_MAX = 16
+#: Historical: the runtime name's prefix, from when business-operations created it.
+RUNTIME_PREFIX = "bo_sap_"
+
+
+def sap_policy_id(system: str, kind: str) -> str:
+    """A use case's Cedar permit for one system, `sap_<system>_<kind>` (`read`, `write`).
+
+    `policy_name` adds `_<hash>`, and CreatePolicy caps the whole name.
+    """
+    return f"sap_{system.replace('-', '_')}_{kind}"
+
+
+#: The longest system name every name built from it still fits, each under its
+#: service's limit. Policy names bind: `sap_<system>_write_<hash>` within 48.
+#: (The first targets, `business-operations-sap-<system>`, fit 16; any name valid
+#: then is valid now.)
+SAP_SYSTEM_MAX = min(
+    # bo_sap_<system>_<hash>, CreateAgentRuntime
+    RUNTIME_NAME_MAX - len(RUNTIME_PREFIX) - 1 - HASH_LEN,
+    # sap_<system>_write_<hash>, CreatePolicy
+    POLICY_NAME_MAX - len(sap_policy_id("", "write")) - 1 - HASH_LEN,
+    # sap-<system>___<longest tool>, Converse
+    TOOL_NAME_MAX - len(TARGET_PREFIX + TOOL_SEPARATOR) - max(map(len, SAP_TOOLS)),
+)
 
 
 def sap_target(system: str) -> str:
     """The Gateway target name for one SAP system, `<TARGET_PREFIX><system>`.
 
-    Every SAP tool on it must still fit Converse's limit, which the
-    SAP_SYSTEM_MAX characters a system name may have always leave room for.
+    A system name of at most SAP_SYSTEM_MAX characters fits every name the layer
+    and its use cases build from it.
     """
     if len(system) > SAP_SYSTEM_MAX:
         raise ValueError(
             f"SAP system name {system!r} is {len(system)} characters; at most "
-            f"{SAP_SYSTEM_MAX} fit (the model sees "
-            f"'{TARGET_PREFIX}<system>{TOOL_SEPARATOR}<tool>', which Amazon Bedrock "
-            f"Converse caps at {TOOL_NAME_MAX})."
+            f"{SAP_SYSTEM_MAX} fit (the longest name built from it, a use case's "
+            f"Cedar permit {sap_policy_id('<system>', 'write')}_<hash>, has "
+            f"CreatePolicy's limit of {POLICY_NAME_MAX})."
         )
     target = f"{TARGET_PREFIX}{system}"
     for tool in SAP_TOOLS:
@@ -93,8 +116,8 @@ def sap_target(system: str) -> str:
 
 
 def event_source(system: str) -> str:
-    """The `source` of a SAP system's events on the bus, `sap.<system>`: at most 20
-    characters. Only that system's sender role may put it."""
+    """The `source` of a SAP system's events on the bus, `sap.<system>`. Only that
+    system's sender role may put it."""
     sap_target(system)
     return f"{NAME}.{system}"
 
@@ -113,9 +136,9 @@ def sap_runtime_name(project: str, environment: str, system: str) -> str:
     """The AWS for SAP MCP Server runtime for one system, `bo_sap_<system>_<hash>`.
 
     Runtime names are unique per account and Region, so the name carries the
-    deployment hash; at most 32 characters with a 16-character system name.
+    deployment hash.
     """
-    name = f"bo_sap_{system.replace('-', '_')}_{_hash(project, environment)}"
+    name = f"{RUNTIME_PREFIX}{system.replace('-', '_')}_{_hash(project, environment)}"
     if not RUNTIME_NAME.fullmatch(name):
         raise ValueError(
             f"SAP runtime name {name!r} does not match {RUNTIME_NAME.pattern}"

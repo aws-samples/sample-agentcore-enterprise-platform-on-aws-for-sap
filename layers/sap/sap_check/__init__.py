@@ -11,11 +11,13 @@ reads, all with the interceptor's role:
   enforces, and the operator's ceiling per use case.
 - `<SSM_PREFIX>/layers/sap/claims/<use case>` for each use case the ceiling names,
   each written by that use case's stack. A claim of a use case outside the ceiling
-  is never read; one absent, that the role may not read, or whose latest version a
-  stack deploy did not write, claims nothing.
+  is never read; one absent, that the role may not read, whose latest version a
+  stack deploy did not write, or that is malformed (`claims.malformed`), claims
+  nothing.
 
 Each is read with GetParameterHistory (`trusted.py`), so its latest version's writer is known: the
-settings, and a claim, count only when CloudFormation wrote them.
+settings, and a claim, count only when CloudFormation wrote them. The reading itself, and
+the caller's key, live in `claims.py`, which the knowledge layer's check shares.
 
 Both are kept for TTL_SECONDS; only a successful read is kept. Anything this module
 raises refuses the call (the interceptor fails closed for the SAP targets), so an
@@ -27,20 +29,23 @@ A call that names its run (`x-audit-correlation-id`) logs `interceptor run {"run
 
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import os
 import time
 
+from . import claims as _claims
 from . import decide as _decide
-from .trusted import Untrusted, cloudformation_wrote
+from .trusted import Untrusted  # noqa: F401  (tests catch it from here)
 
 logger = logging.getLogger(__name__)
 TTL_SECONDS = 60
 RUN_ID_HEADER = "x-audit-correlation-id"
 SETTINGS = "/layers/sap/check"
 CLAIMS = "/layers/sap/claims/"
+
+#: Kept: the business-operations use case's tests call it.
+_caller = _claims.caller_key
 
 _ssm = None
 _cache: tuple[float, dict, list[dict]] | None = None
@@ -62,52 +67,11 @@ def _read() -> tuple[dict, list[dict]]:
     now = time.monotonic()
     if _cache is not None and now - _cache[0] < TTL_SECONDS:
         return _cache[1], _cache[2]
-    prefix = os.environ["SSM_PREFIX"]
-    ssm = _client()
-    settings = json.loads(cloudformation_wrote(ssm, prefix + SETTINGS))
-    claims = []
-    for uc in sorted(settings["ceilings"]):
-        name = prefix + CLAIMS + uc
-        try:
-            claim = json.loads(cloudformation_wrote(ssm, name))
-        except ssm.exceptions.ParameterNotFound:
-            continue
-        except Untrusted as e:
-            # Its callers stay unclaimed, so refused; every other use case works on.
-            logger.warning("ignoring a claim: %s", e)
-            continue
-        except ssm.exceptions.ClientError as e:
-            # The role reads a claim only through the grant claim() creates with
-            # it, so a use case that never claimed is denied rather than not found:
-            # it claims nothing. Any other failure refuses the call.
-            if e.response["Error"]["Code"] != "AccessDeniedException":
-                raise
-            continue
-        # A claim speaks only for the use case whose parameter holds it.
-        if claim.get("use_case") != uc:
-            raise ValueError(f"{name} claims for another use case")
-        claims.append(claim)
+    settings, claims = _claims.read(
+        _client(), os.environ["SSM_PREFIX"], SETTINGS, CLAIMS
+    )
     _cache = (now, settings, claims)
     return settings, claims
-
-
-def caller_key(claims: dict) -> str:
-    """The calling app: `client_id` (Cognito) or `azp` (Entra, a person's token too)."""
-    key = claims.get("client_id") or claims.get("azp")
-    if not key:
-        raise ValueError("the bearer names no client_id or azp")
-    return str(key)
-
-
-def _caller(headers: dict | None) -> str:
-    """The caller key of the bearer the Gateway's authorizer verified."""
-    auth = next(
-        (v for k, v in (headers or {}).items() if k.lower() == "authorization"), ""
-    )
-    token = auth.split(" ", 1)[1] if auth.lower().startswith("bearer ") else auth
-    payload = token.split(".")[1]
-    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-    return caller_key(claims)
 
 
 def check(body: dict, headers: dict | None) -> str | None:
@@ -121,7 +85,7 @@ def check(body: dict, headers: dict | None) -> str | None:
         tool=str(params.get("name") or ""),
         settings=lambda: _read()[0],
         claims=lambda: _read()[1],
-        caller=lambda: _caller(headers),
+        caller=lambda: _claims.caller_key(headers),
     )
     if reason is None:
         return None

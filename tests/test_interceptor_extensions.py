@@ -161,12 +161,18 @@ def test_a_refusal_carries_the_reason_and_the_request_id(tmp_path, monkeypatch):
     assert "not on my targets" in body["result"]["content"][0]["text"]
 
 
+VENDOR_LOOKUP_CHECK = "layers/sap/tests/fixtures/vendor-lookup/vendor_lookup_check"
+
+
+@pytest.mark.skipif(
+    not (REPO / VENDOR_LOOKUP_CHECK).is_dir(), reason="layers/sap is not installed"
+)
 def test_a_check_on_the_run_grant_library_bundles_and_gates(tmp_path, monkeypatch):
     # The fixture check reaches sap_kit/run_grant.py through a link in its package;
     # the bundle must carry the file itself, or the check fails to load.
     import hashlib
 
-    path = "layers/sap/tests/fixtures/vendor-lookup/vendor_lookup_check"
+    path = VENDOR_LOOKUP_CHECK
     root = Path(
         GatewayStack._bundle_extensions("tools/egress_interceptor", [{"path": path}])
     )
@@ -220,6 +226,17 @@ def test_an_extension_runs_only_on_its_own_targets(tmp_path, monkeypatch):
     assert _forwarded(other)["body"]["params"]["name"] == "tenant-b___post"
     # The prefix matches the target name, not a tool that happens to contain it.
     assert not _refused(handler.handler(_call("web-search___tenant-a"), None))
+
+
+def test_a_target_name_in_another_case_is_refused(tmp_path, monkeypatch):
+    # Nothing says Gateway target names are case-sensitive, and a check that matches
+    # its prefix exactly would let `Tenant-A-orders` through.
+    handler = _load(tmp_path, monkeypatch, [_ext("recorder")])
+    recorder = sys.modules["extensions.recorder"]
+    assert not _refused(handler.handler(_call("tenant-a-orders___post"), None))
+    assert _refused(handler.handler(_call("Tenant-A-orders___post"), None))
+    assert _refused(handler.handler(_call("TENANT-A___post"), None))
+    assert recorder.SEEN == [None]  # the check never saw either
 
 
 def test_non_call_methods_pass(tmp_path, monkeypatch):
@@ -675,6 +692,18 @@ def _interceptor(template) -> dict | None:
     )
     configs = gw["Properties"].get("InterceptorConfigurations")
     return configs[0] if configs else None
+
+
+def test_extensions_without_an_execution_role_fail_at_synth(tmp_path):
+    # A check trusts a parameter only when this role wrote it: without it, every call
+    # its extensions govern would be refused at run time.
+    ext = {"path": _package(tmp_path), "target_prefixes": ["tenant-a"]}
+    with pytest.raises(ValueError, match="CliCredentialsStackSynthesizer names none"):
+        _gateway(
+            tmp_path,
+            interceptor_extensions=[ext],
+            synthesizer=cdk.CliCredentialsStackSynthesizer(),
+        )
 
 
 def test_no_interceptor_without_filter_or_extensions(tmp_path):

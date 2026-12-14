@@ -32,14 +32,19 @@ import aws_cdk as cdk
 from infra_utils import synth_guards
 from infra_utils.log_retention import MANAGED_LOG_GROUP_FLAG, LambdaLogRetention
 from infra_utils.platform_config import (
+    VPC_CIDR_DEFAULT,
     PlatformConfig,
     VpcConfig,
     apply_environment_overrides,
     cedar_findings,
+    client_subnet_cidrs,
     gateway_tool_configs,
     gateway_tool_errors,
     load_platform_config,
     migration_production_error,
+    parse_vpc_cidr,
+    private_subnet_cidrs,
+    public_subnet_cidrs,
     resolve_deployment_mode,
     resolve_synth_region,
     to_env,
@@ -49,7 +54,7 @@ from stacks.auth_stack import AuthStack
 from stacks.gateway_stack import DEFAULT_TOOL_CONFIGS, GatewayStack
 from stacks.identity_stack import IdentityStack
 from stacks.memory_stack import MemoryStack
-from stacks.networking_stack import NetworkingStack
+from stacks.networking_stack import DEFAULT_MAX_AZS, NetworkingStack
 from stacks.observability_stack import ObservabilityStack, OpsTopicStack
 from stacks.people_gateway_stack import PeopleGatewayStack
 from stacks.runtime_stack import RuntimeStack
@@ -133,6 +138,12 @@ if production_mode and _manifest_mode != "production":
 
 # Feature flags
 enable_networking = cfg("enable_networking", "ENABLE_NETWORKING", "false") == "true"
+# The VPC range (platform.yaml security.vpc_cidr). Validated here too, because a
+# -c vpc_cidr or $VPC_CIDR bypasses the manifest's own check.
+vpc_cidr = str(parse_vpc_cidr(cfg("vpc_cidr", "VPC_CIDR", VPC_CIDR_DEFAULT)))
+enable_client_subnets = (
+    cfg("client_subnets", "ENABLE_CLIENT_SUBNETS", "false") == "true"
+)
 enable_security = cfg("enable_security", "ENABLE_SECURITY", "false") == "true"
 enable_a2a = cfg("enable_a2a", "ENABLE_A2A", "true") == "true"
 
@@ -514,7 +525,8 @@ if enable_networking and not is_fed_platform:
         project_name=project,
         environment=env_name,
         enable_vpc_endpoints=_vpc.endpoints != "none",
-        vpc_cidr=_vpc.cidr or ("" if _vpc.vpc_id else "10.0.0.0/16"),
+        vpc_cidr=_vpc.cidr if _vpc.vpc_id else vpc_cidr,
+        client_subnets=enable_client_subnets,
         nat_per_az=_vpc.egress == "nat_per_az",
         vpc_id=_vpc.vpc_id,
         private_subnet_ids=_vpc.private_subnet_ids,
@@ -1074,6 +1086,24 @@ if platform_config and (platform_config.use_cases or platform_config.layers):
 
     _manifests = discover_use_cases()
     _layers = discover_layers() if platform_config.layers else {}
+    # The platform VPC, for use cases that open a network path to it or trust its
+    # subnets; empty without a networking stack. An imported VPC's subnets are its
+    # owner's, so only its range is known. Clients subnets: security.client_subnets.
+    _vpc_ranges = {}
+    if networking_stack and _vpc.vpc_id:
+        _vpc_ranges = {"vpc_cidr": _vpc.cidr}
+    elif networking_stack:
+        _azs = len(networking_azs) if networking_azs else DEFAULT_MAX_AZS
+        _vpc_ranges = {
+            "vpc_cidr": vpc_cidr,
+            "private_subnet_cidrs": tuple(private_subnet_cidrs(vpc_cidr, _azs)),
+            "public_subnet_cidrs": tuple(public_subnet_cidrs(vpc_cidr, _azs)),
+            "client_subnet_cidrs": (
+                tuple(client_subnet_cidrs(vpc_cidr, _azs))
+                if enable_client_subnets
+                else ()
+            ),
+        }
     _uc_ctx = UseCaseContext(
         project=project,
         environment=env_name,
@@ -1087,6 +1117,7 @@ if platform_config and (platform_config.use_cases or platform_config.layers):
         require_guardrails=require_guardrails,
         cognito_issuer_url=issuer_url,
         network=runtime_network,
+        **_vpc_ranges,
     )
     for _name in sorted(platform_config.layers):
         _lib = LAYERS_DIR / _name / "lib"

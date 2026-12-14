@@ -1,9 +1,127 @@
-# ASH suppressions for this use case's own files. The rule for a suppression is the
-# root .ash.yaml's; scripts/check-security.sh merges this file in.
+# ASH suppressions for this use case's own files and its agent stack's template. The rule for a
+# suppression is the root .ash.yaml's; scripts/check-security.sh merges this file in.
 global_settings:
   suppressions:
   - rule_id: SECRET-SECRET-KEYWORD
     path: use-cases/{{name}}/tests/test_{{name}}.py
     reason: 'Unit test: the SAP system''s secret_name holds the Secrets Manager NAME placeholder sap/s4
       in an in-memory config; no value, nothing authenticates.'
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_111
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'CDK-owned roles: the LogRetention singleton (logs:PutRetentionPolicy and DeleteRetentionPolicy
+      on *) and the Provider framework''s waiter (the vended-log delivery actions Step Functions needs,
+      which IAM accepts only on *). Neither reads or changes data, and the constructs take no resource
+      scope for them.'
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_115
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: Reserved concurrency caps capacity; it is not a data control, and reserving it carves up the
+      account's shared pool. Every function here is a custom resource or its provider, which CloudFormation
+      runs once per deploy.
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_116
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'A Lambda DLQ catches failed asynchronous invokes only. Every function here is invoked synchronously
+      by CloudFormation: CDK''s LogRetention provider, the image build trigger and waiter, and the Provider
+      framework around them, which reports a failure to the stack.'
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_117
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: These functions hold no listener and call AWS APIs only (CodeBuild, CloudWatch Logs, Lambda,
+      Step Functions), over TLS with IAM, so a VPC adds no boundary. The agent runtime has its own network
+      mode.
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_158
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'CloudWatch Logs encrypts every log group at rest with service-held keys, and reading a group
+      is an IAM grant. The platform CMK would add a key-policy gate on top, which is not wired: that is
+      an Aspect setting KmsKeyId from security/kms-key-arn plus a logs.amazonaws.com key-policy statement.
+      Accepted for now; re-review by the expiry.'
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_173
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: Lambda encrypts environment variables at rest with its AWS-managed key. They hold the Provider
+      framework's function and state machine ARNs, never a secret value.
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_136
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: ECR encrypts every image at rest (AES-256). The image is this use case's agent code, built
+      from source by the stack's own CodeBuild project, the only principal that may push; a CMK would
+      add a key-policy gate on pulls and protect no secret.
+    expiration: '2027-11-01'
+  - rule_id: CKV_AWS_51
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: The runtime pins the image by its source-hash tag, and only the stack's CodeBuild project
+      may push. Every build also moves `latest` and may re-push an unchanged hash, both of which IMMUTABLE
+      tags refuse, failing the build.
+    expiration: '2027-11-01'
+  - rule_id: generic.secrets.security.detected-generic-secret.detected-generic-secret
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: The match is a CDK-generated logical id for an SSM parameter reference (SsmParameterValue...readerclientsecretname...),
+      the parameter holding the Gateway reader client's Secrets Manager NAME. The template carries a resolve:secretsmanager
+      dynamic reference that CloudFormation resolves at deploy time, never the value.
+    expiration: '2027-11-01'
+  - rule_id: SECRET-BASE64-HIGH-ENTROPY-STRING
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'Synthesized template. The high-entropy hits are names: CDK logical ids with their hash suffixes
+      and SSM parameter references. A credential has no route into a template: platform.yaml names a secret
+      by its Secrets Manager name, and the CDK source is scanned by detect-secrets and gitleaks itself.
+      The keyword, AWS-key, private-key and JWT detectors still run on this file.'
+    expiration: '2027-11-01'
+  - rule_id: SECRET-HEX-HIGH-ENTROPY-STRING
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'Synthesized template. The hex hits are the agent image''s source-hash tag (IMAGE_TAG) and CDK
+      hash suffixes, which change with the source, so whether one crosses the threshold changes too.
+      The keyword, AWS-key, private-key and JWT detectors still run on this file.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W12
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'cfn-nag W12 flags a statement on Resource "*". In this runtime role that is the AgentCore
+      data-plane statement (InvokeGateway, browser sessions) and X-Ray, ECR-token and namespaced PutMetricData;
+      in the build role the ECR token; in CDK''s LogRetention and Provider waiter roles their fixed logs
+      actions. ACCEPTED, as for the platform runtime: the AgentCore actions take ARNs this stack does
+      not know at synth. Pinned by cdk-nag star_actions (AwsSolutions-IAM5, use-cases/{{name}}/.cdk-nag.yaml),
+      so a new action on * fails CI.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W28
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'Explicit names are deliberate: the runtime role, ECR repository, CodeBuild project and build
+      functions are named <project>-<environment>-...-{{name}} so operators, verify scripts, IAM conditions
+      and other stacks can find them. cfn-nag W28 warns that a change requiring replacement then fails
+      to deploy; CloudFormation reports that as a failed update and rolls back. No security property depends
+      on it.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W58
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: cfn-nag cannot resolve the managed-policy ARN, which CDK builds with Fn::Join on the partition.
+      Every function's role attaches AWSLambdaBasicExecutionRole, which grants the CloudWatch Logs writes;
+      cdk-nag IAM4 pins that policy.
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W76
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'cfn-nag W76 scores policy complexity (SPCM above 25), not breadth: the runtime role''s default
+      policy holds many narrow statements, each on this deployment''s own runtimes, Memory, workload identity,
+      secrets, parameters or key by ARN or condition, and the Provider framework''s onEvent role invokes
+      only the stack''s own build functions and waiter. Every wildcard in them is reviewed and pinned
+      by the cdk-nag IAM5 gate.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W84
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: 'CloudWatch Logs encrypts every log group at rest with service-held keys, and reading a group
+      is an IAM grant. The platform CMK would add a key-policy gate on top, which is not wired: that is
+      an Aspect setting KmsKeyId from security/kms-key-arn plus a logs.amazonaws.com key-policy statement.
+      Accepted for now; re-review by the expiry.'
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W89
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: These functions hold no listener and call AWS APIs only (CodeBuild, CloudWatch Logs, Lambda,
+      Step Functions), over TLS with IAM, so a VPC adds no boundary. The agent runtime has its own network
+      mode.
+    expiration: '2027-11-01'
+  - rule_id: CFN_NAG_W92
+    path: '*-uc-{{name}}-agent.template.json'
+    reason: Reserved concurrency caps capacity; it is not a data control, and reserving it carves up the
+      account's shared pool. Every function here is a custom resource or its provider, which CloudFormation
+      runs once per deploy.
     expiration: '2027-11-01'

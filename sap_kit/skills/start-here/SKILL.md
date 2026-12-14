@@ -60,6 +60,7 @@ analyst) and `sec-` (security engineer or control owner).
 | An SAP Basis administrator | `layers/sap/sap-setup.md`, starting at "Prerequisite decisions" |
 | An ABAP developer (ABAP is SAP's programming language) | `layers/sap/reference/events.md`, then "Send events" in `layers/sap/sap-setup.md` |
 | A security engineer | `docs/SECURITY_CONTROLS.md`, then the use case's `sec-` skill on a stack |
+| Someone who wants a use case to read company documents (SharePoint or Amazon S3) | `layers/knowledge/walkthrough.md`: the Entra app, the `layers.knowledge` block, the certificate upload and a use case's claim |
 | A role that a use case adds, such as an operator, a process owner or a control owner | "Pages by role" on the use case's `docs.roles` page, and the skill for that role in its skills `README.md` |
 
 Someone setting it up alone usually has two of these roles. Before they start, name the SAP

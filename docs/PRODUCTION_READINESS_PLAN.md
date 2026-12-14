@@ -26,6 +26,17 @@ Start from `presets/production.yaml` (`deploy.sh design --profile production`). 
 insecure combinations in production mode, such as Cedar in any mode other than `ENFORCE`. A
 workshop deployment is not evidence that a production deployment is ready.
 
+Production mode needs the account to be in AWS Organizations. It requires
+`security.resource_policies`, whose Memory resource policy and AgentCore endpoint policy name
+your organization through `security.org_id` (`o-...`; find it with
+`aws organizations describe-organization --query Organization.Id --output text`). A standalone
+account cannot deploy production mode.
+
+`agents.allowed_models`, also required, takes model ids, inference profiles and Bedrock ARNs:
+an application inference profile or a provisioned throughput is granted exactly as written. An
+application inference profile also needs the foundation model it routes to, so list that
+model's id beside it.
+
 ## Definition of done
 
 A release is ready for production when all of these are true:

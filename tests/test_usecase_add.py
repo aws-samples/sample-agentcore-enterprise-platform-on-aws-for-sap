@@ -1,7 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Drop-in use cases: the interface version check, `deploy.sh usecase add|remove`,
-and the .gitignore that keeps an added use case out of git.
+and the .git/info/exclude line that keeps an added use case out of git.
 
 Every test works in tmp_path: the repo's own use-cases/ and platform.yaml are never
 touched.
@@ -45,9 +45,10 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def checkout(tmp_path, monkeypatch):
-    """A checkout's use-cases/ and .gitignore, and a greenfield platform.yaml."""
+    """A git checkout's use-cases/ and .gitignore, and a greenfield platform.yaml."""
     root = tmp_path / "checkout" / "use-cases"
     root.mkdir(parents=True)
+    _git(root.parent, "init", "--quiet")
     shutil.copy(REPO / ".gitignore", root.parent / ".gitignore")
     manifest = root.parent / "platform.yaml"
     manifest.write_text((REPO / "presets" / "greenfield.yaml").read_text())
@@ -217,21 +218,113 @@ def test_remove_refuses_while_platform_yaml_names_it_then_removes(
     config = yaml.safe_load(manifest.read_text())
     del config["use_cases"]["invoice-match"]
     manifest.write_text(yaml.safe_dump(config))
+    assert run(root, "remove", "invoice-match", "--yes") == 0
+    assert not (root / "invoice-match").exists()
+
+
+def _status(checkout_dir: Path) -> str:
+    return _git(checkout_dir, "status", "--porcelain", "--untracked-files=all")
+
+
+def test_add_excludes_its_folder_and_remove_takes_the_line_out(checkout, source):
+    root, manifest = checkout
+    exclude = root.parent / ".git" / "info" / "exclude"
+    assert run(root, "add", str(source)) == 0
+    assert "/use-cases/invoice-match/" in exclude.read_text().splitlines()
+    assert "invoice-match" not in _status(root.parent)
+    manifest.write_text((REPO / "presets" / "greenfield.yaml").read_text())
+    assert run(root, "remove", "invoice-match", "--yes") == 0
+    assert "invoice-match" not in exclude.read_text()
+
+
+def test_a_new_or_hand_made_use_case_is_visible_to_git(checkout):
+    root, _ = checkout
+    assert run(root, "new", "release-notes") == 0
+    shutil.copytree(root / "release-notes", root / "hand-made")
+    status = _status(root.parent)
+    assert "use-cases/release-notes/manifest.yaml" in status
+    assert "use-cases/hand-made/manifest.yaml" in status
+
+
+def test_remove_refuses_uncommitted_work_unless_forced(checkout, capsys):
+    root, manifest = checkout
+    assert run(root, "new", "release-notes") == 0
+    manifest.write_text((REPO / "presets" / "greenfield.yaml").read_text())
+    assert run(root, "remove", "release-notes", "--yes") == 1
+    assert "changes in it that are not committed" in capsys.readouterr().err
+    assert (root / "release-notes").is_dir()
+    assert run(root, "remove", "release-notes", "--yes", "--force") == 0
+    assert not (root / "release-notes").exists()
+
+
+def test_remove_refuses_a_git_clone_unless_forced(checkout, source, capsys):
+    root, _ = checkout
+    _git(root, "clone", "--quiet", str(source), "invoice-match")
+    assert run(root, "remove", "invoice-match", "--yes") == 1
+    assert "it is a git clone" in capsys.readouterr().err
+    assert (root / "invoice-match" / ".git").is_dir()
+
+
+def test_remove_asks_first_and_needs_yes_without_a_terminal(
+    checkout, source, monkeypatch, capsys
+):
+    root, _ = checkout
+    assert run(root, "add", str(source)) == 0
+    config = yaml.safe_load(checkout[1].read_text())
+    del config["use_cases"]["invoice-match"]
+    checkout[1].write_text(yaml.safe_dump(config))
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert run(root, "remove", "invoice-match") == 1
+    assert "pass --yes" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _: "n")
+    assert run(root, "remove", "invoice-match") == 1
+    assert (root / "invoice-match").is_dir()
+    monkeypatch.setattr("builtins.input", lambda _: "y")
     assert run(root, "remove", "invoice-match") == 0
     assert not (root / "invoice-match").exists()
 
 
-def test_new_lists_its_use_case_in_gitignore_and_remove_takes_it_out(checkout):
-    root, manifest = checkout
-    gitignore = root.parent / ".gitignore"
-    assert run(root, "new", "release-notes") == 0
-    assert "!use-cases/release-notes/\n" in gitignore.read_text()
-    manifest.write_text((REPO / "presets" / "greenfield.yaml").read_text())
-    assert run(root, "remove", "release-notes") == 0
-    assert "release-notes" not in gitignore.read_text()
+def test_a_stale_use_case_is_listed_and_removable_and_blocks_nothing(checkout, capsys):
+    root, _ = checkout
+    stale = root / "old-one"
+    stale.mkdir()
+    (stale / "manifest.yaml").write_text(
+        yaml.safe_dump(_manifest(platform_interface=PLATFORM_INTERFACE_VERSION - 1))
+    )
+    _git(root.parent, "add", "use-cases/old-one")
+    _git(root.parent, "commit", "--quiet", "-m", "stale")
+    discover_use_cases.cache_clear()
+    assert discover_use_cases(root) == {}
+    assert run(root, "list") == 0
+    out = capsys.readouterr().out
+    assert "old-one" in out and "BROKEN" in out
+    assert f"declares platform_interface {PLATFORM_INTERFACE_VERSION - 1}" in out
+    assert run(root, "remove", "old-one", "--yes") == 0
+    assert not stale.exists()
 
 
-def test_gitignore_keeps_every_shipped_use_case_tracked_and_ignores_a_new_one():
+def test_config_load_refuses_a_stale_use_case_only_when_it_is_enabled(monkeypatch):
+    from infra_utils import platform_config as pc
+
+    monkeypatch.setattr(pc, "broken_use_cases", lambda: {"old-one": "old-one: why"})
+    pc.PlatformConfig.model_validate({})  # not named: loads
+    with pytest.raises(ValueError, match="does not load:\n  - old-one: why"):
+        pc.PlatformConfig.model_validate({"use_cases": {"old-one": {}}})
+
+
+def test_a_config_error_is_a_message_not_a_traceback(checkout, monkeypatch, capsys):
+    root, _ = checkout
+
+    def broken(*_):
+        raise ValueError("use case(s) not installed: x")
+
+    monkeypatch.setattr(usecase, "discover_use_cases", broken)
+    assert run(root, "list") == 1
+    assert "FAIL: use case(s) not installed: x" in capsys.readouterr().err
+
+
+def test_gitignore_keeps_every_shipped_use_case_tracked_and_a_new_one_visible():
     # Only what is on disk: CI's without-use-cases job deletes shipped folders.
     def on_disk(*args: str) -> list[str]:
         return [
@@ -247,13 +340,21 @@ def test_gitignore_keeps_every_shipped_use_case_tracked_and_ignores_a_new_one():
     assert on_disk("-ci", "--exclude-standard") == []
     probes = [f"use-cases/{name}/new-file.py" for name in sorted(shipped)]
     ignored = subprocess.run(  # nosec B603 B607
-        ["git", "check-ignore", "--no-index", *probes, "use-cases/dropped-in/x.py"],
+        [
+            "git",
+            "check-ignore",
+            "--no-index",
+            *probes,
+            "use-cases/hand-made/x.py",
+            "use-cases/business-operations/x.py",
+        ],
         cwd=REPO,
         capture_output=True,
         text=True,
         check=False,  # exits 1 when nothing is ignored
     ).stdout.split()
-    assert ignored == ["use-cases/dropped-in/x.py"]
+    # Only the catalog's use case, which lives in its own repository.
+    assert ignored == ["use-cases/business-operations/x.py"]
 
 
 def test_structure_check_reads_a_dropped_in_use_cases_imports(tmp_path):

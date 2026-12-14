@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="diagram.css">
 <style>
   /* The README's first picture: the three parts, large enough to read at a glance.
-     docs/start/three-parts.drawio.png has the services inside each part. */
+     docs/start/three-parts.drawio.png opens each part up. */
   body { --w: 1180px; padding: 40px 48px 36px; }
   .kicker { font-size: 11px; }
   h1 { font-size: 27px; margin-bottom: 34px; }
@@ -39,7 +39,7 @@
         <circle cx="9" cy="8" r="3.3"/><path d="M2.8 20c0-3.7 2.8-6 6.2-6s6.2 2.3 6.2 6"/>
         <circle cx="17" cy="9" r="2.6"/><path d="M16 14.2c2.9-.3 5.3 1.6 5.3 4.8"/></svg>
       <div class="lab">People and AI assistants</div>
-      <div class="sub">the console, Kiro, Claude Code</div>
+      <div class="sub">the Business Operations app, Kiro, Claude Code</div>
     </div>
 
     <div class="tile uc layer" id="usecases" style="grid-column: 2; grid-row: 1">
@@ -49,20 +49,20 @@
       <div><div class="lab">Use cases</div>
         <div class="sub">Business process agents. Add a sample, such as SAP exception handling, with one command, or build your own.</div></div>
     </div>
-    <div class="tile core layer" id="saplayer" style="grid-column: 2; grid-row: 2">
+    <div class="tile core layer" id="saplayer" style="grid-column: 2; grid-row: 3">
       <svg viewBox="0 0 24 24" fill="none" stroke="hsl(262 52% 46%)" stroke-width="1.5">
         <path d="M12 2.8l7.5 3v5.6c0 4.6-3.2 8.3-7.5 9.8-4.3-1.5-7.5-5.2-7.5-9.8V5.8z"/>
         <path d="M8.6 12.1l2.4 2.4 4.6-5"/></svg>
-      <div><div class="lab">SAP layer</div>
-        <div class="sub">Connects to your SAP systems, and refuses any SAP call that no use case has claimed.</div></div>
+      <div><div class="lab">SAP layer, and the optional knowledge layer</div>
+        <div class="sub">Connect to your SAP systems and to company documents. Each refuses any call that no use case has claimed.</div></div>
     </div>
-    <div class="tile core layer" id="platform" style="grid-column: 2; grid-row: 3">
+    <div class="tile core layer" id="platform" style="grid-column: 2; grid-row: 2">
       <img src="icons/agentcore.svg" alt="">
       <div><div class="lab">Platform on Amazon Bedrock AgentCore</div>
         <div class="sub">Sign-in, a Gateway that checks every tool call, memory, audit and monitoring.</div></div>
     </div>
 
-    <div class="tile sap side" id="sap" style="grid-column: 3; grid-row: 2">
+    <div class="tile sap side" id="sap" style="grid-column: 3; grid-row: 3">
       <svg viewBox="0 0 24 24" fill="none" stroke="hsl(208 70% 38%)" stroke-width="1.5">
         <ellipse cx="12" cy="5.4" rx="7.8" ry="2.9"/>
         <path d="M4.2 5.4v13.2c0 1.6 3.5 2.9 7.8 2.9s7.8-1.3 7.8-2.9V5.4"/>
@@ -76,7 +76,9 @@
 <script>
 const EDGES = [
   ["people",   "usecases", "h", 0, "", "", 1],
-  ["saplayer", "sap",      "h", 0, "", "", 2],
+  ["usecases", "platform", "v", 0, "", "", 2],
+  ["platform", "saplayer", "v", 0, "", "", 3],
+  ["saplayer", "sap",      "h", 0, "", "", 4],
 ];
 </script>
 <script src="diagram.js"></script>

@@ -64,16 +64,18 @@ AGENT_SHARED_DIRECTORIES = {"shared"}
 AGENT_REQUIRED_FILES = {"Dockerfile", "agent.py", "requirements.txt"}
 
 
-def repository_paths(repo_root: Path = REPO_ROOT) -> list[PurePosixPath]:
-    """Return committed and new, non-ignored files that currently exist."""
+def repository_paths(
+    repo_root: Path = REPO_ROOT, untracked: bool = True
+) -> list[PurePosixPath]:
+    """Return committed files that currently exist, and new, non-ignored ones unless
+    ``untracked`` is false."""
 
     result = subprocess.run(
         [
             "git",
             "ls-files",
             "--cached",
-            "--others",
-            "--exclude-standard",
+            *(["--others", "--exclude-standard"] if untracked else []),
             "-z",
         ],
         cwd=repo_root,
@@ -116,7 +118,7 @@ SKIPPED_DIRECTORIES = {".git", ".venv", "__pycache__", "node_modules", "cdk.out"
 def dropped_in_paths(
     paths: list[PurePosixPath], repo_root: Path = REPO_ROOT
 ) -> list[PurePosixPath]:
-    """Python files of use cases that .gitignore keeps out of git (`usecase add`).
+    """Python files of use cases that git ignores (`usecase add` excludes its copies).
 
     They do not ship, but they run in this platform, so its import rules apply."""
 
@@ -140,7 +142,7 @@ def dropped_in_paths(
 def check_top_level_directories(paths: list[PurePosixPath]) -> list[str]:
     roots = {path.parts[0] for path in paths if len(path.parts) > 1}
     errors = [
-        f"unregistered top-level directory: {root}"
+        f"unregistered top-level directory: {root} (register it in sap_kit/roots.txt)"
         for root in sorted(
             roots - ALLOWED_TOP_LEVEL_DIRECTORIES - LEGACY_CAPABILITY_ROOTS
         )
@@ -279,7 +281,8 @@ def check_skill_links(repo_root: Path = REPO_ROOT, fix: bool = False) -> list[st
 def run_checks(repo_root: Path = REPO_ROOT) -> list[str]:
     paths = repository_paths(repo_root)
     return (
-        check_top_level_directories(paths)
+        # Committed files only: a local scratch folder is nobody else's concern.
+        check_top_level_directories(repository_paths(repo_root, untracked=False))
         + check_dependency_boundaries(
             paths + dropped_in_paths(paths, repo_root), repo_root
         )

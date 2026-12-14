@@ -36,7 +36,7 @@ from sap_layer.config import (
 )
 from test_layers import synth, template
 
-from sap_kit.names import RUNTIME_NAME_MAX
+from sap_kit.names import RUNTIME_NAME_MAX, policy_name
 
 _spec = importlib.util.spec_from_file_location("sap_layer_stack", LAYER / "stack.py")
 layer_stack = importlib.util.module_from_spec(_spec)
@@ -174,27 +174,28 @@ def test_system_names_and_the_image_tag():
     SapConfig(systems={"s4-prod": BASIC})
     with pytest.raises(ValueError, match="lowercase"):
         SapConfig(systems={"S4_prod": BASIC})
-    with pytest.raises(ValueError, match="at most 16"):
-        SapConfig(systems={"s" * 17: BASIC})
+    SapConfig(systems={"s" * names.SAP_SYSTEM_MAX: BASIC})
+    with pytest.raises(ValueError, match=f"at most {names.SAP_SYSTEM_MAX}"):
+        SapConfig(systems={"s" * (names.SAP_SYSTEM_MAX + 1): BASIC})
     assert SapConfig(image_tag="latest").image_ref == ":latest"
 
 
 def test_runtime_names_fit_and_differ_per_deployment():
-    name = names.sap_runtime_name("abo", "hotel", "s" * 16)
+    name = names.sap_runtime_name("demo", "dev", "s" * names.SAP_SYSTEM_MAX)
     assert len(name) <= RUNTIME_NAME_MAX
-    assert name != names.sap_runtime_name("abo", "alpha", "s" * 16)
+    assert name != names.sap_runtime_name("demo", "test", "s" * names.SAP_SYSTEM_MAX)
 
 
 def test_role_name_is_the_templates_shape():
     # The image repository admits pulls by this name only; the id is the
     # template's UniqueId rule.
-    role = names.sap_role_name("abo", "hotel", "s" * 16)
+    role = names.sap_role_name("demo", "dev", "s" * 16)
     prefix, role_id = role[:35], role[35:]
     assert prefix == "AWSForSAP-MCP-Server-ExecutionRole-"
     assert re.fullmatch(r"[a-z0-9]{1,8}", role_id)
-    assert role == names.sap_role_name("abo", "hotel", "s" * 16)
-    assert role != names.sap_role_name("abo", "hotel", "s4")
-    assert role != names.sap_role_name("abo", "alpha", "s" * 16)
+    assert role == names.sap_role_name("demo", "dev", "s" * 16)
+    assert role != names.sap_role_name("demo", "dev", "s4")
+    assert role != names.sap_role_name("demo", "test", "s" * 16)
 
 
 def test_registry_account_per_region():
@@ -359,20 +360,28 @@ def test_the_gateway_only_policy_denies_every_invoke_but_the_gateway_roles():
 
 def test_create_only_names_keep_the_first_owners_seed_forever():
     # The runtime, role and providers were first created by business-operations.
-    # These values are deployed; a change replaces every runtime and role.
+    # Deployed names come from this seed and scheme; a change replaces every
+    # runtime and role.
     assert names.HASH_SEED == "business-operations"
-    assert names.sap_runtime_name("abo", "hotel", "s4") == "bo_sap_s4_9c792ad7"
-    assert names.sap_role_name("abo", "hotel", "s4") == (
-        "AWSForSAP-MCP-Server-ExecutionRole-e9f1ad47"
+    assert names.sap_runtime_name("demo", "dev", "s4") == "bo_sap_s4_54745d18"
+    assert names.sap_role_name("demo", "dev", "s4") == (
+        "AWSForSAP-MCP-Server-ExecutionRole-d82c8100"
     )
-    assert names.sap_runtime_name("abo", "sapmig", "s4") == "bo_sap_s4_cf14b258"
-    assert names.sap_role_name("abo", "sapmig", "s4").endswith("-79d0f801")
+    assert names.sap_runtime_name("demo", "test", "s4") == "bo_sap_s4_13eb440b"
+    assert names.sap_role_name("demo", "test", "s4").endswith("-714cd554")
 
 
-def test_sap_system_names_cap_at_16():
-    assert names.SAP_SYSTEM_MAX == 16
-    with pytest.raises(ValueError, match="at most 16 fit"):
-        names.sap_target("s" * 17)
+def test_sap_system_names_cap_where_the_longest_name_built_from_them_does():
+    # sap_<system>_write_<hash> in CreatePolicy's 48 binds before the runtime name.
+    assert names.SAP_SYSTEM_MAX == 29
+    longest = "s" * names.SAP_SYSTEM_MAX
+    names.sap_target(longest)
+    assert len(names.sap_runtime_name("demo", "dev", longest)) <= RUNTIME_NAME_MAX
+    assert policy_name("demo", "dev", "uc", names.sap_policy_id(longest, "write"))
+    with pytest.raises(ValueError, match="at most 29 fit"):
+        names.sap_target(longest + "s")
+    with pytest.raises(ValueError):  # one more, and the permit's name fails
+        policy_name("demo", "dev", "uc", names.sap_policy_id(longest + "s", "write"))
 
 
 # ── Access: the operator's ceiling ──
@@ -671,7 +680,9 @@ class _Ssm:
         if NextToken is None:
             old = {"Version": 1, "Value": "{}", "LastModifiedUser": CLOUDFORMATION}
             return {"Parameters": [old], "NextToken": "t"}
-        latest = {"Version": 2, "Value": json.dumps(v), "LastModifiedUser": writer}
+        # Any other string is the raw value, so a test can store one that is not JSON.
+        value = v if isinstance(v, str) else json.dumps(v)
+        latest = {"Version": 2, "Value": value, "LastModifiedUser": writer}
         return {"Parameters": [latest]}
 
 
@@ -701,7 +712,7 @@ def _call(tool: str, claims: dict) -> str | None:
 
 def test_the_check_keys_on_client_id_or_azp(reads):
     assert _call(_tool("s4", "odata_update"), {"client_id": "app-a"}) is None
-    # A person's Entra token: the calling app is its azp, the console app.
+    # A person's Entra token: the calling app is its azp, the web app the person signed in to.
     assert (
         _call(_tool("s4", "odata_read"), {"azp": "app-a", "scp": "x", "oid": "1"})
         is None
@@ -753,6 +764,15 @@ def test_a_claim_no_stack_deploy_wrote_claims_nothing(reads, writer):
     assert refused.startswith("no use case claims SAP access for this client.")
 
 
+def test_without_the_execution_role_every_call_is_refused_and_logged(
+    reads, monkeypatch, caplog
+):
+    monkeypatch.delenv("CFN_EXEC_ROLE_ARN")
+    with pytest.raises(sap_check.Untrusted, match="CFN_EXEC_ROLE_ARN is unset"):
+        _call(_tool("s4", "odata_read"), {"client_id": "app-a"})
+    assert "CFN_EXEC_ROLE_ARN is unset on the interceptor" in caplog.text
+
+
 def test_settings_no_stack_deploy_wrote_refuse_every_call(reads):
     reads.writers["/p/e/layers/sap/check"] = "arn:aws:iam::111111111111:user/x"
     with pytest.raises(sap_check.Untrusted, match="last written by"):
@@ -765,10 +785,33 @@ def test_any_other_failure_refuses_by_raising(reads):
         _call(_tool("s4", "odata_read"), {"client_id": "app-a"})
 
 
-def test_a_claim_in_another_use_cases_parameter_is_refused(reads):
+def test_a_claim_in_another_use_cases_parameter_claims_nothing(reads, caplog):
     reads.values["/p/e/layers/sap/claims/uc-a"] = {**CLAIM_A, "use_case": "uc-b"}
-    with pytest.raises(ValueError, match="another use case"):
-        _call(_tool("s4", "odata_read"), {"client_id": "app-b"})
+    refused = _call(_tool("s4", "odata_read"), {"client_id": "app-a"})
+    assert refused.startswith("no use case claims SAP access for this client.")
+    assert "another use case" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        "not JSON",
+        ["app-a"],
+        # A string would turn `in` into a substring match.
+        {**CLAIM_A, "callers": "app-a"},
+        {**CLAIM_A, "callers": [""]},
+        {**CLAIM_A, "callers": None},
+        {**CLAIM_A, "read": "s4"},
+        {**CLAIM_A, "write": {"s4": "update"}},
+        {**CLAIM_A, "governed_by": 1},
+    ],
+)
+def test_a_malformed_claim_claims_nothing_and_refuses_no_other_tenant(reads, claim):
+    reads.values["/p/e/layers/sap/claims/uc-a"] = claim
+    reads.values["/p/e/layers/sap/claims/uc-b"] = CLAIM_B
+    refused = _call(_tool("s4", "odata_read"), {"client_id": "app-a"})
+    assert refused.startswith("no use case claims SAP access for this client.")
+    assert _call(_tool("s4", "odata_read"), {"client_id": "app-b"}) is None
 
 
 def test_a_token_naming_no_app_is_refused(reads):
@@ -1577,14 +1620,49 @@ def test_the_open_period_is_not_read_through_adt_on_a_token_flow(
         f"{names.LEGACY_TARGET_PREFIX}s4___odata_read",
     ],
 )
-def test_no_sap_tool_may_skip_the_egress_response_scan(tool):
-    platform = SimpleNamespace(
-        security=SimpleNamespace(
-            egress_unscanned_responses=["uc-sops___load_sop", tool]
+def test_in_production_no_sap_tool_may_skip_the_egress_response_scan(tool):
+    def platform(mode):
+        return SimpleNamespace(
+            deployment=SimpleNamespace(mode=mode),
+            security=SimpleNamespace(
+                egress_unscanned_responses=["uc-sops___load_sop", tool]
+            ),
         )
+
+    with pytest.raises(ValueError, match="names SAP tools.*production refuses"):
+        access.require_check(platform("production"), SapConfig())
+    # Outside production the layer's stack warns (below), and synth goes on.
+    access.require_check(platform("workshop"), SapConfig())
+    assert access.unscanned_sap_tools(platform("workshop")) == [tool]
+
+
+def test_an_unscanned_sap_tool_outside_production_is_a_synth_warning(tmp_path):
+    import aws_cdk.assertions
+
+    from infra_utils.platform_config import PlatformConfig
+
+    tool = f"{names.sap_target('s4')}___odata_read"
+    platform = PlatformConfig.model_validate(
+        {
+            "project": "acme",
+            "environment": "dev",
+            "region": "us-west-2",
+            "security": {"egress_unscanned_responses": [tool]},
+            "gateway": {"interceptor_extensions": [CHECK]},
+        }
     )
-    with pytest.raises(ValueError, match="names SAP tools"):
-        access.require_check(platform, SapConfig())
+    ctx = UseCaseContext(
+        "acme",
+        "dev",
+        platform,
+        region="us-west-2",
+        cdk_env=cdk.Environment(account="111111111111", region="us-west-2"),
+    )
+    sap = {"systems": {"s4": BASIC}, "access": {"uc-a": {"read": "*"}}}
+    stack = layer_stack.build(cdk.App(outdir=str(tmp_path / "cdk.out")), ctx, sap)
+    aws_cdk.assertions.Annotations.from_stack(stack).has_warning(
+        "*", aws_cdk.assertions.Match.string_like_regexp("names SAP tools.*SAP data")
+    )
 
 
 def test_the_check_may_keep_the_targets_first_prefix_while_they_are_renamed(tmp_path):
@@ -1686,11 +1764,12 @@ def assert_no_role_writes_the_layers_parameters(tmp_path: Path, config: dict) ->
 
 
 CONTRACT = REPO / "tests/fixtures/contract"
+HELLO_SAP = REPO / "use-cases/hello-sap/fixtures/contract/hello-sap.yaml"
 
 
 def _hello_sap(production: bool) -> dict:
     """The hello-sap fixture, or the same use case and layer on the production fixture."""
-    hello = yaml.safe_load((CONTRACT / "hello-sap.yaml").read_text())
+    hello = yaml.safe_load(HELLO_SAP.read_text())
     if not production:
         return hello
     config = yaml.safe_load((CONTRACT / "production.yaml").read_text())
@@ -1703,6 +1782,9 @@ def _hello_sap(production: bool) -> dict:
     return config
 
 
+@pytest.mark.skipif(
+    not HELLO_SAP.is_file(), reason="use-cases/hello-sap is not installed"
+)
 @pytest.mark.parametrize("production", [False, True])
 def test_no_role_the_stacks_define_may_write_the_layers_parameters(
     tmp_path, production
@@ -1726,6 +1808,12 @@ def test_the_write_check_finds_a_grant_that_covers_the_prefix():
         },
     }
     assert _writes_on_layer_prefix({"s": {"Resources": {"P": policy}}}, "/p/e")
+
+
+def test_a_synthesizer_with_no_execution_role_fails_at_synth():
+    stack = cdk.Stack(cdk.App(), "S", synthesizer=cdk.CliCredentialsStackSynthesizer())
+    with pytest.raises(ValueError, match="CliCredentialsStackSynthesizer names none"):
+        layer_stack.cloudformation_writer(stack)
 
 
 def test_the_alert_fires_on_every_writer_but_cloudformation():
@@ -1858,9 +1946,8 @@ ANYWHERE = "arn:aws:iam::333333333333:role/roles-anywhere"
 
 def test_event_sources_are_the_system_names_under_sap():
     assert names.event_source("s4") == "sap.s4"
-    assert len(names.event_source("a" * names.SAP_SYSTEM_MAX)) == 20
-    with pytest.raises(ValueError, match="at most 16"):
-        names.event_source("a" * 17)
+    with pytest.raises(ValueError, match=f"at most {names.SAP_SYSTEM_MAX}"):
+        names.event_source("a" * (names.SAP_SYSTEM_MAX + 1))
     assert names.event_bus_name(PREFIX) == f"{PREFIX}-sap-events"
 
 
@@ -2428,24 +2515,39 @@ class _History:
         }
 
 
-def test_a_subscription_counts_only_when_a_stack_deploy_wrote_it():
+def test_a_subscription_counts_only_when_the_deployed_role_wrote_it():
     verify = _verify()
+    role = "arn:aws:iam::111111111111:role/cdk-hnb659fds-cfn-exec-role-111111111111-us-west-2"
     cfn = "arn:aws:sts::111111111111:assumed-role/cdk-hnb659fds-cfn-exec-role-111111111111-us-west-2/AWSCloudFormation"
+    assert verify.subscription_of(_History(cfn), "n", role) == SUBSCRIPTIONS["uc-a"]
+    assert verify.subscription_of(_History(), "n", role) is None
+    for other in (
+        "arn:aws:sts::111111111111:assumed-role/Admin/someone",
+        cfn.replace("111111111111", "222222222222"),  # another account's
+        # Another bootstrap qualifier: a naming pattern would admit it, the check not.
+        cfn.replace("hnb659fds", "other"),
+    ):
+        with pytest.raises(ValueError, match="last written by"):
+            verify.subscription_of(_History(other), "n", role)
+
+
+def test_verify_reads_the_trusted_role_from_the_deployed_interceptor():
+    verify = _verify()
+    role = "arn:aws:iam::111111111111:role/custom-exec"
+
+    class _Lambda:
+        def __init__(self, env):
+            self.env = env
+
+        def get_function_configuration(self, FunctionName):
+            assert FunctionName == "p-e-egress-interceptor"
+            return {"Environment": {"Variables": self.env}}
+
     assert (
-        verify.subscription_of(_History(cfn), "n", "111111111111")
-        == SUBSCRIPTIONS["uc-a"]
+        verify.deployed_exec_role(_Lambda({"CFN_EXEC_ROLE_ARN": role}), "p-e") == role
     )
-    assert verify.subscription_of(_History(), "n", "111111111111") is None
-    with pytest.raises(ValueError, match="not a stack deploy"):
-        verify.subscription_of(
-            _History("arn:aws:sts::111111111111:assumed-role/Admin/someone"),
-            "n",
-            "111111111111",
-        )
-    with pytest.raises(ValueError, match="not a stack deploy"):  # another account's
-        verify.subscription_of(
-            _History(cfn.replace("111111111111", "222222222222")), "n", "111111111111"
-        )
+    with pytest.raises(ValueError, match="refuses every SAP call"):
+        verify.deployed_exec_role(_Lambda({}), "p-e")
 
 
 def test_verify_passes_a_closed_door_and_reports_a_ceiling_with_no_rule():
@@ -2592,3 +2694,19 @@ def test_read_all_warns_when_it_takes_in_a_production_system(tmp_path):
         aws_cdk.assertions.Annotations.from_stack(claim(read)).has_no_warning(
             "*", warning
         )
+
+
+def test_ops_help_runs_nothing_and_an_option_is_never_a_stack_name(monkeypatch, capsys):
+    # rewrite names stacks to update: `--help` must print the usage, never join them.
+    monkeypatch.setitem(sys.modules, "boto3", None)
+    for argv in (["rewrite", "--help"], ["secrets", "-h"], ["help"]):
+        assert layer_ops.main(argv) == 0, argv
+        assert "rewrite [stack ...]" in capsys.readouterr().out
+    assert layer_ops.main(["rewrite", "--all"]) == 2
+    assert "rewrite takes no option --all" in capsys.readouterr().err
+    assert layer_ops.main(["rewite"]) == 2
+    assert "no verb 'rewite'" in capsys.readouterr().err
+    assert layer_ops.main(["rewrite"]) == 1
+    assert capsys.readouterr().err.startswith("FAIL: rewrite: ")
+    monkeypatch.delenv("PROJECT_NAME", raising=False)
+    assert layer_ops.main(["rewrite"], needs_env=("PROJECT_NAME",)) == 2

@@ -91,8 +91,8 @@ def test_sections_keep_or_drop_a_parts_lines():
 
 def test_an_unknown_part_is_refused(sandbox, capsys):
     uc, _ = sandbox
-    assert run(uc, "new", "no-parts", "--with", "console") == 1
-    assert "offers no part console" in capsys.readouterr().err
+    assert run(uc, "new", "no-parts", "--with", "extra") == 1
+    assert "offers no part extra" in capsys.readouterr().err
 
 
 def test_manifest_gains_the_entry_and_keeps_its_comments(sandbox):
@@ -192,7 +192,7 @@ def test_flag_shaped_name_fails_closed(sandbox):
 
 
 def test_a_templates_build_output_is_not_copied(tmp_path):
-    # Building a template's console in place leaves build/ and .tsbuildinfo files, and
+    # Building a template's app in place leaves build/ and .tsbuildinfo files, and
     # copying them into a new use case crashed the scaffold on a binary file.
     template = tmp_path / "t"
     (template / "frontend" / "build").mkdir(parents=True)
@@ -205,3 +205,99 @@ def test_a_templates_build_output_is_not_copied(tmp_path):
     )
     names = sorted(p.name for p in written)
     assert names == ["main.ts", "manifest.yaml"], names
+
+
+def _parts_template(tmp_path, files, parts_yaml=None):
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "manifest.yaml").write_text("name: {{name}}\n")
+    for rel, text in files.items():
+        path = template / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    if parts_yaml is not None:
+        (template / "parts.yaml").write_text(parts_yaml)
+    return template
+
+
+def _scaffold(template, out, parts):
+    return usecase.scaffold(
+        "demo-a", "o", "s", [], out, dry_run=False, template=template, parts=parts
+    )
+
+
+def test_the_console_part_is_the_app_part_by_its_old_name(tmp_path):
+    template = _parts_template(tmp_path, {"+app/a.txt": "a"})
+    _scaffold(template, tmp_path / "out", ["console"])
+    assert (tmp_path / "out" / "demo-a" / "a.txt").read_text() == "a"
+
+
+def test_a_part_that_requires_another_is_refused_alone(tmp_path):
+    template = _parts_template(
+        tmp_path,
+        {"+alpha/a.txt": "a", "+beta/b.txt": "b"},
+        "beta:\n  requires: [alpha]\n",
+    )
+    with pytest.raises(SystemExit, match="part beta requires alpha; add --with alpha"):
+        _scaffold(template, tmp_path / "out", ["beta"])
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_part_with_what_it_requires_scaffolds_and_parts_yaml_stays_behind(tmp_path):
+    template = _parts_template(
+        tmp_path,
+        {"+alpha/a.txt": "a", "+beta/b.txt": "b"},
+        "beta:\n  requires: [alpha]\n",
+    )
+    _scaffold(template, tmp_path / "out", ["alpha", "beta"])
+    made = tmp_path / "out" / "demo-a"
+    assert (made / "a.txt").read_text() == "a" and (made / "b.txt").read_text() == "b"
+    assert not (made / "parts.yaml").exists()
+
+
+def test_a_parts_yaml_naming_an_unknown_part_is_refused(tmp_path):
+    template = _parts_template(
+        tmp_path, {"+beta/b.txt": "b"}, "beta:\n  requires: [gamma]\n"
+    )
+    with pytest.raises(SystemExit, match="parts.yaml: beta requires gamma"):
+        _scaffold(template, tmp_path / "out", ["beta"])
+
+
+def test_two_parts_writing_one_file_are_refused_before_anything_is_written(tmp_path):
+    template = _parts_template(
+        tmp_path, {"+alpha/same.txt": "a", "+beta/same.txt": "b"}
+    )
+    with pytest.raises(SystemExit, match="both write same.txt"):
+        _scaffold(template, tmp_path / "out", ["alpha", "beta"])
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_part_that_would_replace_a_base_file_is_refused(tmp_path):
+    template = _parts_template(tmp_path, {"same.txt": "base", "+alpha/same.txt": "a"})
+    with pytest.raises(SystemExit, match="both write same.txt"):
+        _scaffold(template, tmp_path / "out", ["alpha"])
+
+
+def test_the_module_token_is_the_name_with_underscores(tmp_path):
+    template = _parts_template(
+        tmp_path, {"{{module}}_check/__init__.py": "NAME = '{{module}}'\n"}
+    )
+    _scaffold(template, tmp_path / "out", [])
+    made = tmp_path / "out" / "demo-a" / "demo_a_check" / "__init__.py"
+    assert made.read_text() == "NAME = 'demo_a'\n"
+
+
+def test_a_link_still_resolves_when_the_destination_is_reached_through_a_link(tmp_path):
+    shared = tmp_path / "shared.py"
+    shared.write_text("X = 1\n")
+    template = _parts_template(tmp_path, {})
+    (template / "kit").mkdir()
+    (template / "kit" / "shared.py").symlink_to(shared)
+    real = tmp_path / "deep" / "real"
+    real.mkdir(parents=True)
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    _scaffold(template, alias / "out", [])
+    link = alias / "out" / "demo-a" / "kit" / "shared.py"
+    assert link.is_symlink() and not os.path.isabs(os.readlink(link))
+    assert link.read_text() == "X = 1\n"

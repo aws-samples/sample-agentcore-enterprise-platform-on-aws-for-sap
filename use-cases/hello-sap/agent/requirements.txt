@@ -1,0 +1,8 @@
+# The platform's AG-UI agent pattern's pins (agent-code/agui-strands-agent/requirements.txt), raised to
+# the releases whose interrupts resume across sessions.
+strands-agents==1.69.0
+ag-ui-strands==1.2.0
+ag-ui-protocol==1.0.0
+bedrock-agentcore[strands-agents]==1.30.0
+mcp==1.30.0
+PyJWT[crypto]==2.15.1

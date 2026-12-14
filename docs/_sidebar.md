@@ -10,23 +10,23 @@ Getting started
 
 <!-- use-cases:begin sidebar -->
 SAP exception handling
-- [Overview](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md)
-- [Quickstart](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/quickstart.md)
-- [Walkthrough](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/walkthrough.md)
-- [The operator console](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/console.md)
-- [Case lifecycle](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/lifecycle.md)
-- [Process owner guide](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/for-process-owners.md)
-- [Packs and SOPs](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/packs.md)
-- [Security](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/security.md)
-- [Controls and evidence](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/controls-and-evidence.md)
-- [Operations](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/operating.md)
-- [Configuration](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/configuration.md)
-- [Architecture](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/architecture.md)
-- [Production checklist](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/production-checklist.md)
-- [Glossary](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/glossary.md)
-- [Roles](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/roles.md)
-- [FAQ](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/faq.md)
-- [Skills](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/skills/README.md)
+- [Overview](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/README.md)
+- [Quickstart](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/quickstart.md)
+- [Walkthrough](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/walkthrough.md)
+- [Business Operations app](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/console.md)
+- [Case lifecycle](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/lifecycle.md)
+- [Process owner guide](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/for-process-owners.md)
+- [Packs and SOPs](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/packs.md)
+- [Security](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/security.md)
+- [Controls and evidence](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/controls-and-evidence.md)
+- [Operations](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/operating.md)
+- [Configuration](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/configuration.md)
+- [Architecture](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/architecture.md)
+- [Production checklist](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/production-checklist.md)
+- [Glossary](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/glossary.md)
+- [Roles](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/roles.md)
+- [FAQ](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/faq.md)
+- [Skills](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/skills/README.md)
 
 Claude Code and Cowork on Amazon Bedrock
 - [Network, Entra ID and devices](../use-cases/claude-3p-on-bedrock/docs/walkthrough.md)
@@ -36,6 +36,11 @@ hello-sap
 - [Walkthrough](../use-cases/hello-sap/walkthrough.md)
 <!-- use-cases:end -->
 
+Layers
+- [Layers](../layers/README.md)
+- [The knowledge layer](../layers/knowledge/walkthrough.md)
+- [Knowledge layer production checklist](../layers/knowledge/production-checklist.md)
+
 Connect SAP
 - [The SAP layer](../layers/sap/walkthrough.md)
 - [SAP layer reference](../layers/sap/reference/README.md)
@@ -44,7 +49,6 @@ Connect SAP
 - [Add a second SAP system](../layers/sap/add-a-system.md)
 - [Gateway, direct Lambda, or self-hosted MCP](../layers/sap/choices.md)
 - [SAP layer production checklist](../layers/sap/production-checklist.md)
-- [Layers](../layers/README.md)
 
 The platform
 - [Overview](home.md)

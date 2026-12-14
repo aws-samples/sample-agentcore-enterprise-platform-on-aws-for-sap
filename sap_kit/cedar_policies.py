@@ -43,7 +43,7 @@ def principal_condition(
     """The `when` body admitting a holder of `<scope_prefix>/<scope>`, or None for none.
 
     Brokered with `scope` None: no condition. Direct with `scope` None: the apps
-    `principals[None]` names (a person's console app, for example).
+    `principals[None]` names (the web app a person signs in to, for example).
     """
     if principals is None:
         if scope is None:

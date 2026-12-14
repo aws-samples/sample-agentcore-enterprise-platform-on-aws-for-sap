@@ -6,7 +6,7 @@ approvals, audit, monitoring and a safe connection to SAP. The Accelerator deplo
 into your AWS account from one settings file, so your team builds the business process instead
 of the infrastructure around it.
 
-![People and AI assistants use the use cases on top. The use cases run on the SAP layer, which connects to your SAP systems and refuses any SAP call that no use case has claimed. Both run on the platform on Amazon Bedrock AgentCore: sign-in, a Gateway that checks every tool call, memory, audit and monitoring](docs/start/overview/overview.png)
+![People and AI assistants use the use cases on top. The use cases run on the platform on Amazon Bedrock AgentCore: sign-in, a Gateway that checks every tool call, memory, audit and monitoring. Below it, the SAP layer connects to your SAP systems and the optional knowledge layer to company documents. Each refuses any call that no use case has claimed](docs/start/overview/overview.png)
 
 This is sample code that you deploy into your own AWS account and adapt.
 [Read the overview](docs/start/what-it-is.md) for what it includes, what it costs and what it
@@ -24,6 +24,9 @@ leaves out.
   Gateway checks every tool call outside the model, so nothing the model writes can turn the
   checks off. The SAP layer refuses any SAP call that no use case has claimed, and each SAP
   system has its own write switch.
+- **Company documents, optional.** The knowledge layer connects SharePoint Online sites or
+  Amazon S3 buckets to managed Amazon Bedrock knowledge bases, and gives use cases a read-only
+  `Retrieve` tool per base, refused to any app that no use case has claimed.
 - **Security controls you turn on.** VPC isolation, AWS KMS encryption, AWS CloudTrail, service
   control policies, Cedar policies, Amazon Bedrock Guardrails and alerting. Production mode
   refuses to deploy until enterprise identity, networking, audit, guardrails, enforced Cedar,
@@ -44,7 +47,7 @@ leaves out.
   quick start posts test data that creates real SAP documents.
 - Someone in your SAP team to activate four OData services and create a service user
   ([SAP setup](layers/sap/sap-setup.md)).
-- Python 3.13, Node.js, the AWS CLI v2, bash 4 or newer, and git.
+- Python 3.13 or newer, Node.js, the AWS CLI v2, bash 4.4 or newer, and git.
 
 The [quickstart](docs/start/quickstart.md#prerequisites) gives the versions.
 
@@ -85,7 +88,7 @@ To create your own, with or without SAP, see
 
 ## Architecture
 
-1. A trigger starts a run: a schedule, an event from SAP, or a person in the console.
+1. A trigger starts a run: a schedule, an event from SAP, or a person in the Business Operations app.
 2. The agent runs on the platform, follows the use case's procedures, and makes a tool call
    each time it needs data or wants to change something.
 3. The Gateway checks who is calling and what they may call. The SAP layer refuses any SAP call
@@ -107,7 +110,7 @@ and works without SAP or any use case. [Concepts](docs/start/concepts.md) define
 | Review the security controls | [Security controls](docs/SECURITY_CONTROLS.md) and [Posture tiers](docs/POSTURE_TIERS.md) |
 | Use an AI coding assistant | The [`start-here`](sap_kit/skills/start-here/SKILL.md) skill |
 | See every page | [Documentation index](docs/start/README.md) |
-| See what changed | [Changelog](CHANGELOG.md) for Accelerator v0.2.1 |
+| See what changed | [Changelog](CHANGELOG.md) for Accelerator v0.3.0 |
 
 ## Security and license
 

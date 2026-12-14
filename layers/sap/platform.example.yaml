@@ -1,0 +1,26 @@
+# The SAP layer's block for platform.yaml, with one sandbox system. `deploy.sh usecase
+# enable NAME` and `deploy.sh usecase add` merge it when the use case requires the layer and
+# platform.yaml does not enable it yet. They never change a value already in the file.
+# walkthrough.md#enable explains each key.
+
+gateway:
+  interceptor_extensions:
+    # Refuses an SAP call that no use case's SAP access claim names.
+    - path: layers/sap/sap_check
+      target_prefixes: [sap-]
+      request_headers: true
+
+security:
+  cedar:
+    enabled: true
+    mode: ENFORCE      # refuses an SAP write that no Cedar permit allows
+
+layers:
+  sap:
+    systems:
+      s4:
+        system_role: sandbox
+        base_url: https://sap.example.com/sap/opu/odata/sap/   # your SAP host
+        client: "100"                                          # your SAP client
+        # `deploy.sh layer run sap secrets s4` creates it.
+        secret_name: "{{project}}-{{environment}}/sap/s4"

@@ -262,8 +262,16 @@ def _run_extensions(request: dict, body=None):
         return _refusal(body.get("id"), "the call's params are not an object")
     target = str(params.get("name") or "").split("___", 1)[0]
     for spec, check in _EXTENSIONS:
-        if not any(target.startswith(p) for p in spec["target_prefixes"]):
+        prefixes = spec["target_prefixes"]
+        # Nothing says Gateway target names are case-sensitive, and a check matches
+        # its own prefixes exactly, so a name in another letter case is refused here.
+        if not any(target.lower().startswith(p.lower()) for p in prefixes):
             continue
+        if not any(target.startswith(p) for p in prefixes):
+            _log_verdict("REQUEST", body, "refused", "target name letter case")
+            return _refusal(
+                body.get("id"), f"{target} differs in letter case from its owner's"
+            )
         headers = (
             copy.deepcopy(request.get("headers") or {})
             if spec.get("request_headers")

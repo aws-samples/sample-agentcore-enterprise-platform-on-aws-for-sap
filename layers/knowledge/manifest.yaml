@@ -1,0 +1,12 @@
+# The manifest is the only file the platform reads about this layer.
+name: knowledge
+owner: platform-maintainers   # who reviews changes to this folder
+summary: Knowledge layer — managed Amazon Bedrock knowledge bases over enterprise documents (SharePoint and other managed connectors), one Gateway target per base, and the check that refuses a call no use case has claimed.
+# What stack.py reads: gateway/id, gateway/role-arn (its targets and their retrieve
+# grants) and gateway/interceptor-role-arn (its check's settings).
+requires: [gateway]
+alarm_topic: false
+# access.<use case>: config load refuses a row for a use case that is not installed.
+use_case_maps: [access]
+stacks: [layer-knowledge]
+entry: stack.py

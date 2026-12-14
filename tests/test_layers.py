@@ -3,20 +3,20 @@
 """The layer extension point: manifests, `requires: [layer-<name>]`, order, guards.
 
 The synth tests run app.py against tests/fixtures/platform/, a layers/ and a
-use-cases/ directory of their own, by pointing platform_config at them before
-app.py imports it (`synth`). Other test files reuse `synth` for the real layers.
+use-cases/ directory of their own, through app_synth (`synth`). Other test files
+reuse `synth` for the real layers.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import subprocess  # nosec B404 — running our own app, no shell
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from app_synth import synth_app
 
 import infra_utils.platform_config as pc
 from infra_utils import synth_guards
@@ -26,22 +26,6 @@ REPO = Path(__file__).resolve().parents[1]
 FIXTURES = REPO / "tests" / "fixtures" / "platform"
 PREFIX = "agentcore-workshop-dev"
 
-_RUNNER = """
-import runpy, sys
-from pathlib import Path
-import infra_utils.platform_config as pc
-from infra_utils import synth_guards
-layers, use_cases = (Path(p) if p else None for p in sys.argv[1:3])
-if layers:
-    pc.LAYERS_DIR = layers
-    pc.discover_layers = lambda root=layers: pc._discover(root, pc.LayerManifest)
-if use_cases:
-    pc.USE_CASES_DIR = use_cases
-    pc.discover_use_cases = lambda root=use_cases: pc._discover(root, pc.UseCaseManifest)
-sys.argv = ["app.py"]
-runpy.run_path("app.py", run_name="__main__")
-"""
-
 
 def synth(
     tmp_path: Path,
@@ -50,38 +34,21 @@ def synth(
     layers: Path | None = None,
     use_cases: Path | None = None,
 ) -> subprocess.CompletedProcess:
-    """app.py over `config`, optionally with its own layers/ and use-cases/ roots."""
-    path = tmp_path / "platform.yaml"
-    path.write_text(yaml.safe_dump(config))
-    out = tmp_path / "cdk.out"
-    env = {
-        **{
-            k: v
-            for k, v in os.environ.items()
-            if k
-            not in {"AWS_REGION", "AWS_DEFAULT_REGION", "PROJECT_NAME", "ENVIRONMENT"}
-        },
-        "PLATFORM_CONFIG": str(path),
-        "CDK_DEFAULT_ACCOUNT": "111111111111",
-        "CDK_DEFAULT_REGION": config.get("region", "us-east-1"),
-        "CDK_OUTDIR": str(out),
-        "JSII_SILENCE_WARNING_UNTESTED_NODE_VERSION": "1",
-    }
-    return subprocess.run(  # nosec B603 — fixed argv
-        [
-            sys.executable,
-            "-B",
-            "-c",
-            _RUNNER,
-            str(layers or ""),
-            str(use_cases or ""),
-        ],
-        cwd=REPO,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=False,
+    """app.py over `config`, optionally with its own layers/ and use-cases/ roots.
+
+    The synth is app_synth's, cached per session; `tmp_path / "cdk.out"` links to it.
+    """
+    result, out = synth_app(
+        yaml.safe_dump(config),
+        region=config.get("region", "us-east-1"),
+        layers=layers,
+        use_cases=use_cases,
     )
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    link = tmp_path / "cdk.out"
+    link.unlink(missing_ok=True)
+    link.symlink_to(out, target_is_directory=True)
+    return result
 
 
 def template(tmp_path: Path, stack: str) -> dict:
@@ -220,7 +187,10 @@ def test_app_runs_every_guard_over_every_owner(tmp_path):
             "use_cases": {"needs-demo": {"wide_grant": True}},
             "gateway": {
                 "interceptor_extensions": [
-                    {"path": "layers/sap/sap_check", "target_prefixes": ["sap-"]}
+                    {
+                        "path": "tests/fixtures/platform/other_check",
+                        "target_prefixes": ["other-"],
+                    }
                 ]
             },
         },
@@ -232,7 +202,8 @@ def test_app_runs_every_guard_over_every_owner(tmp_path):
         assert guard.title in result.stderr, guard.title
     assert f"{PREFIX}-layer-demo/GatewayRole" in result.stderr
     assert f"{PREFIX}-uc-needs-demo/GatewayRole" in result.stderr
-    assert "target 'sap-squatter' starts with 'sap-'" in result.stderr
+    assert "target 'other-squatter' starts with 'other-'" in result.stderr
+    assert "target 'demo-borrower' points at" in result.stderr
 
 
 def test_every_layer_ships_a_verify():
@@ -300,3 +271,127 @@ def test_a_target_may_not_carry_another_owners_check_prefix():
     assert findings(squatter, "hello-sap-x-orders")
     assert findings(squatter, "sap-s4")
     assert findings(sap, "hello-sap-sap-s4")
+    # Nothing says Gateway target names are case-sensitive, so neither is the match.
+    assert findings(squatter, "Hello-SAP-x-orders")
+    assert findings(squatter, "SAP-s4")
+
+
+def test_a_shared_role_target_may_point_only_at_what_its_owner_defines():
+    from infra_utils.platform_config import UseCaseManifest
+
+    v = pc.PLATFORM_INTERFACE_VERSION
+    uc = UseCaseManifest(
+        name="uc-x",
+        owner="t",
+        summary="t",
+        platform_interface=v,
+        stacks=["uc-x", "uc-x-b"],
+    )
+    scope = synth_guards.Scope(PREFIX, "/p/dev", uc)
+    role = [{"CredentialProviderType": "GATEWAY_IAM_ROLE"}]
+    kb_param = {"Type": "AWS::SSM::Parameter::Value<String>", "Default": "/p/dev/kb"}
+
+    def kb(kb_id, credentials=role):
+        retrieve = {"Name": "Retrieve", "ParameterValues": {"knowledgeBaseId": kb_id}}
+        return {
+            "Type": "AWS::BedrockAgentCore::GatewayTarget",
+            "Properties": {
+                "Name": "uc-x-docs",
+                "GatewayIdentifier": {"Ref": "GatewayId"},
+                "CredentialProviderConfigurations": credentials,
+                "TargetConfiguration": {
+                    "Mcp": {"Connector": {"Configurations": [retrieve]}}
+                },
+            },
+        }
+
+    def fn(arn):
+        return {
+            "Type": "AWS::BedrockAgentCore::GatewayTarget",
+            "Properties": {
+                "Name": "uc-x-tools",
+                "CredentialProviderConfigurations": role,
+                "TargetConfiguration": {"Mcp": {"Lambda": {"LambdaArn": arn}}},
+            },
+        }
+
+    def findings(target, **resources):
+        stack = {
+            "Parameters": {"GatewayId": kb_param, "KbId": kb_param},
+            "Resources": {"T": target, **resources},
+        }
+        own = {f"{PREFIX}-uc-x": stack, f"{PREFIX}-uc-x-b": {}}
+        return synth_guards._foreign_target_resources(own, scope)
+
+    own_kb = {"Type": "AWS::Bedrock::KnowledgeBase"}
+    own_fn = {"Type": "AWS::Lambda::Function"}
+    # Another owner's knowledge base, by its id as published or written out.
+    (finding,) = findings(kb({"Ref": "KbId"}))
+    assert "uc-x-docs" in finding and "KbId" in finding
+    assert findings(kb("KB12345678"))
+    # Another owner's tool Lambda, by ARN, published parameter or export.
+    assert findings(fn("arn:aws:lambda:us-east-1:111111111111:function:other"))
+    assert findings(fn({"Ref": "KbId"}))
+    assert findings(fn({"Fn::ImportValue": f"{PREFIX}-uc-y:ToolArn"}))
+    # Its own knowledge base and Lambda, in this stack or another of its own.
+    assert findings(kb({"Fn::GetAtt": ["Kb", "KnowledgeBaseId"]}), Kb=own_kb) == []
+    assert findings(fn({"Fn::GetAtt": ["Fn", "Arn"]}), Fn=own_fn) == []
+    assert findings(fn({"Fn::ImportValue": f"{PREFIX}-uc-x-b:ToolArn"})) == []
+    # A target that calls with credentials of its own does not use the shared role.
+    assert findings(kb({"Ref": "KbId"}, [{"CredentialProviderType": "OAUTH"}])) == []
+
+
+def test_a_use_cases_shared_role_endpoint_may_name_only_its_own_runtime():
+    from infra_utils.platform_config import UseCaseManifest
+
+    v = pc.PLATFORM_INTERFACE_VERSION
+    uc = UseCaseManifest(
+        name="uc-x", owner="t", summary="t", platform_interface=v, stacks=["uc-x"]
+    )
+    sap = LayerManifest(name="sap", owner="t", summary="t", stacks=["layer-sap"])
+    runtimes = "https://bedrock-agentcore.us-east-1.amazonaws.com/runtimes/"
+
+    def endpoint(*arn):
+        return {"Fn::Join": ["", [runtimes, *arn, "/invocations?qualifier=DEFAULT"]]}
+
+    own_arn = [
+        "arn%3A",
+        {"Ref": "AWS::Partition"},
+        "%3Abedrock-agentcore%3Aus-east-1%3A",
+        {"Ref": "AWS::AccountId"},
+        "%3Aruntime%2F",
+        {"Fn::GetAtt": ["Runtime", "AgentRuntimeId"]},
+    ]
+
+    def findings(manifest, url, credential="GATEWAY_IAM_ROLE"):
+        target = {
+            "Type": "AWS::BedrockAgentCore::GatewayTarget",
+            "Properties": {
+                "Name": "uc-x-mcp",
+                "CredentialProviderConfigurations": [
+                    {"CredentialProviderType": credential}
+                ],
+                "TargetConfiguration": {"Mcp": {"McpServer": {"Endpoint": url}}},
+            },
+        }
+        stack = {
+            "Parameters": {"SapRuntime": {"Type": "String"}},
+            "Resources": {
+                "T": target,
+                "Runtime": {"Type": "AWS::BedrockAgentCore::Runtime"},
+            },
+        }
+        scope = synth_guards.Scope(PREFIX, "/p/dev", manifest)
+        return synth_guards._foreign_target_resources({f"{PREFIX}-s": stack}, scope)
+
+    sap_runtime = "arn%3Aaws%3Abedrock-agentcore%3Aus-east-1%3A1%3Aruntime%2Fsap-x"
+    # The SAP layer's runtime, published or written out, refused to a use case.
+    (finding,) = findings(uc, endpoint({"Ref": "SapRuntime"}))
+    assert "uc-x-mcp" in finding and "SapRuntime" in finding
+    assert findings(uc, endpoint(sap_runtime))
+    assert findings(uc, endpoint(*own_arn, {"Ref": "SapRuntime"}))
+    # Its own runtime is allowed, and an endpoint it calls with its own credentials.
+    assert findings(uc, endpoint(*own_arn)) == []
+    assert findings(uc, endpoint(sap_runtime), "OAUTH") == []
+    # A layer may front a runtime it does not define: the SAP layer's own runtime_arn.
+    assert findings(sap, endpoint(sap_runtime)) == []

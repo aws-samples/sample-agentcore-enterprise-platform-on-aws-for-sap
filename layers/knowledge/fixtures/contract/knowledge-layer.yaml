@@ -1,0 +1,22 @@
+# Parity fixture: the knowledge layer enabled with one base and no use case requiring
+# it, so check-contract.sh proves its stack lands between the core stacks and the use cases.
+project: agentcore-workshop
+environment: dev
+
+gateway:
+  interceptor_extensions:
+    - path: layers/knowledge/knowledge_check
+      target_prefixes: [kb-]
+      request_headers: true
+
+layers:
+  knowledge:
+    bases:
+      policies:
+        description: Example policies
+        acl: false
+        connectors:
+          - type: SHAREPOINT
+            secret_name: kb/sharepoint
+            tenant_id: 11111111-2222-3333-4444-555555555555
+            site_urls: [https://contoso.sharepoint.com/sites/policies]

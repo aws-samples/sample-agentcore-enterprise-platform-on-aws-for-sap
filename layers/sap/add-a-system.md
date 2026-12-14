@@ -42,7 +42,7 @@ layers:
   sap:
     systems:
       s4: { ... }                         # the existing system, unchanged
-      s4-emea:                            # at most 16 characters; becomes sap-s4-emea
+      s4-emea:                            # at most 29 characters; becomes sap-s4-emea
         system_role: production
         base_url: https://<emea-sap-host>/sap/opu/odata/sap/
         client: "200"

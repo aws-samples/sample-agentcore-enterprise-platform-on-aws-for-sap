@@ -10,30 +10,25 @@ alone. Synthesized: the dependency must be in the cloud assembly.
 from __future__ import annotations
 
 import json
-import os
-import subprocess  # nosec B404 — running our own app, no shell
-import sys
 from pathlib import Path
+
+import yaml
+from app_synth import synth_app
 
 REPO = Path(__file__).resolve().parents[1]
 PREFIX = "agentcore-workshop-dev"
 
 
-def test_use_case_stack_depends_on_the_core_stacks_it_requires(tmp_path):
-    env = {
-        **os.environ,
-        "PLATFORM_CONFIG": str(REPO / "tests/fixtures/contract/usecase.yaml"),
-        "CDK_DEFAULT_ACCOUNT": "111111111111",
-        "CDK_DEFAULT_REGION": "us-east-1",
-        "CDK_OUTDIR": str(tmp_path),
-        "JSII_SILENCE_WARNING_UNTESTED_NODE_VERSION": "1",
-    }
-    subprocess.run(  # nosec B603 — fixed argv
-        [sys.executable, "app.py"], cwd=REPO, env=env, check=True, capture_output=True
+def test_use_case_stack_depends_on_the_core_stacks_it_requires():
+    # tests/fixtures/platform/use-cases/tenant-a reads nothing, so its edges are its
+    # `requires: [auth, gateway]`; memory is in the footprint but not required.
+    result, out = synth_app(
+        yaml.safe_dump({"use_cases": {"tenant-a": {}}}),
+        use_cases=REPO / "tests" / "fixtures" / "platform" / "use-cases",
     )
-    artifacts = json.loads((tmp_path / "manifest.json").read_text())["artifacts"]
-    deps = artifacts[f"{PREFIX}-uc-hello-platform"]["dependencies"]
-    # hello-platform requires [gateway]; memory is in this footprint but not
-    # required, so it is not an edge.
-    assert f"{PREFIX}-gateway" in deps
+    assert result.returncode == 0, result.stderr[-2000:]
+    artifacts = json.loads((out / "manifest.json").read_text())["artifacts"]
+    deps = artifacts[f"{PREFIX}-uc-tenant-a"]["dependencies"]
+    assert {f"{PREFIX}-auth", f"{PREFIX}-gateway"} <= set(deps)
+    assert f"{PREFIX}-memory" in artifacts
     assert f"{PREFIX}-memory" not in deps

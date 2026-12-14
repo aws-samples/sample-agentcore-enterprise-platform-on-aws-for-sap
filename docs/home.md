@@ -50,11 +50,15 @@ verifies it, and owns it.
   [EBA migration runbook](MIGRATION_RUNBOOK.md) (EBA: AWS Experience-Based Acceleration, a
   hands-on workshop format).
 
+A use case can also read company documents through the optional
+[knowledge layer](../layers/knowledge/walkthrough.md), Amazon Bedrock also bills its managed
+knowledge bases and their document syncs.
+
 The repository's use cases run on this platform, and its SAP use cases are built on the
 [SAP layer](../layers/sap/walkthrough.md):
 
 <!-- use-cases:begin -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](../use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](../use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->

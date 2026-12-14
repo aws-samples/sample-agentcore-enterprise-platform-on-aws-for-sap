@@ -131,8 +131,11 @@ The doctor is read-only. It does the following:
 
 - It validates Python, Node, npm, Bash, the AWS CLI and CDK.
 - It prints the effective AWS identity, the configured account, and the Region.
-- It proves that required Secrets Manager values are readable and non-empty,
-  without displaying them.
+- It checks that required Secrets Manager secrets exist with a current value
+  (`DescribeSecret`, so it runs under `ReadOnlyAccess` and reads no value). It also
+  checks that the IdP and federated M2M secrets, which CloudFormation resolves at
+  deploy, are not empty, without displaying them; an identity that may not read
+  them gets a warning.
 - It checks Amazon Bedrock model or inference-profile metadata.
 - It checks migration build files, or warns when a pre-built image's arm64
   architecture still needs independent confirmation.

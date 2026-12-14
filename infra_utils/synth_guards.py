@@ -12,6 +12,8 @@ A core patch adds a guard by appending to ``GUARDS``, not by editing app.py.
 
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +23,7 @@ import infra_utils.platform_config as pc
 from infra_utils.idp_group_guard import idp_group_write_violations
 from infra_utils.public_outputs import secret_public_outputs
 from infra_utils.shared_role_grants import (
+    _is_own,
     foreign_key_grant_violations,
     inline_policy_name_collisions,
     shared_role_grant_violations,
@@ -59,6 +62,12 @@ def _shared_role(templates: dict[str, dict], s: Scope) -> list[str]:
             f"{s.ssm_prefix}/people-gateway/role-arn",
         ],
         key_arn_parameters=(f"{s.ssm_prefix}/security/kms-key-arn",),
+        # A use case's own parameters, written at run time, sit under its own path.
+        own_parameter_path=(
+            f"{s.ssm_prefix}/{pc.USE_CASES_DIR.name}/{s.manifest.name}/"
+            if isinstance(s.manifest, pc.UseCaseManifest)
+            else None
+        ),
     )
 
 
@@ -81,7 +90,8 @@ def _foreign_prefix_targets(templates: dict[str, dict], s: Scope) -> list[str]:
             for p in e.target_prefixes
         }
 
-    foreign = prefixes(False) - prefixes(True)
+    # Nothing says Gateway target names are case-sensitive, so neither is the match.
+    foreign = {p.lower() for p in prefixes(False)} - {p.lower() for p in prefixes(True)}
     return [
         f"{stack}/{rid}: target {name!r} starts with {p!r}, which another "
         "owner's interceptor check governs"
@@ -90,8 +100,81 @@ def _foreign_prefix_targets(templates: dict[str, dict], s: Scope) -> list[str]:
         if r.get("Type") == "AWS::BedrockAgentCore::GatewayTarget"
         and isinstance(name := r.get("Properties", {}).get("Name"), str)
         for p in sorted(foreign)
-        if name.startswith(p)
+        if name.lower().startswith(p)
     ]
+
+
+def _target_resources(value, endpoints: bool):
+    """What a target configuration names for the Gateway to call: each Lambda ARN,
+    each id or ARN among a connector's parameter values and, with `endpoints`, each
+    MCP server endpoint."""
+    if isinstance(value, list):
+        for v in value:
+            yield from _target_resources(v, endpoints)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if k.lower() == "lambdaarn" or (endpoints and k.lower() == "endpoint"):
+                yield v
+            elif k.lower() == "parametervalues" and isinstance(v, dict):
+                yield from (
+                    p for n, p in v.items() if n.lower().endswith(("id", "arn"))
+                )
+            else:
+                yield from _target_resources(v, endpoints)
+
+
+def _foreign_refs(value, resources: dict, own_exports: tuple[str, ...]):
+    """Each reference in `value` to neither a pseudo parameter nor the owner's own."""
+    if isinstance(value, list):
+        for v in value:
+            yield from _foreign_refs(v, resources, own_exports)
+    elif isinstance(value, dict):
+        if {"Ref", "Fn::GetAtt", "Fn::ImportValue"} & value.keys():
+            if not str(value.get("Ref", "")).startswith("AWS::") and not _is_own(
+                value, resources, own_exports
+            ):
+                yield value
+        elif isinstance(sub := value.get("Fn::Sub"), str):
+            for name in re.findall(r"\$\{([^}!]+)\}", sub):
+                if not name.startswith("AWS::") and name.split(".")[0] not in resources:
+                    yield {"Ref": name}
+        else:
+            for v in value.values():
+                yield from _foreign_refs(v, resources, own_exports)
+
+
+def _foreign_target_resources(templates: dict[str, dict], s: Scope) -> list[str]:
+    # The Gateway calls every target with its one role, which other owners have granted
+    # their knowledge bases, tool Lambdas and runtimes, and the interceptor picks a check
+    # by target name. So a target pointing at another owner's resource skips that
+    # owner's check. A layer may front a runtime it does not define (one an operator
+    # names), so only a use case's endpoints are held to its own.
+    endpoints = isinstance(s.manifest, pc.UseCaseManifest)
+    own_exports = tuple(f"{name}:" for name in templates)
+    findings = []
+    for stack, t in templates.items():
+        resources = t.get("Resources", {})
+        for rid, r in resources.items():
+            props = r.get("Properties", {})
+            if r.get("Type") != "AWS::BedrockAgentCore::GatewayTarget" or (
+                "GATEWAY_IAM_ROLE"
+                not in json.dumps(props.get("CredentialProviderConfigurations"))
+            ):
+                continue
+            findings += [
+                f"{stack}/{rid}: target {props.get('Name')!r} points at "
+                f"{json.dumps(bad)}, which this owner's stacks do not define; reach "
+                "another owner's resource through that owner's targets"
+                for ref in _target_resources(
+                    props.get("TargetConfiguration"), endpoints
+                )
+                for bad in (
+                    [ref]
+                    if not _is_own(ref, resources, own_exports)
+                    else list(_foreign_refs(ref, resources, own_exports))[:1]
+                )
+            ]
+    return findings
 
 
 GUARDS: list[Guard] = [
@@ -134,6 +217,12 @@ GUARDS: list[Guard] = [
         "A Gateway target is named with a prefix another owner's interceptor check "
         "governs; name it with your own",
         _foreign_prefix_targets,
+        per_owner=True,
+    ),
+    Guard(
+        "A Gateway target on the shared Gateway role points at a resource its owner "
+        "does not define",
+        _foreign_target_resources,
         per_owner=True,
     ),
 ]

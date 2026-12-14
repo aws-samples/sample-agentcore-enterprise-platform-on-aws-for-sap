@@ -41,7 +41,7 @@ SAP write is refused:
 The [`dev-add-sap-use-case`](../sap_kit/skills/dev-add-sap-use-case/SKILL.md) skill gives the
 remaining steps: the access row in `platform.yaml`, the deploy, and what adding a write takes.
 [`hello-sap/`](hello-sap/walkthrough.md) is this template, generated and committed. Copy the
-patterns you need, such as approvals, run grants or the operator console, from
+patterns you need, such as approvals, run grants or the Business Operations app, from
 [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap).
 To add a new process to SAP exception handling itself, install it and follow its
 `dev-new-sap-process` skill.
@@ -63,7 +63,7 @@ so adding one to the catalog is the only change a new use case needs here.
 <!-- use-cases:begin catalog -->
 | Use case | What it does | Repository |
 |---|---|---|
-| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the operator console and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
+| [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/README.md) | AI agents that clear SAP exceptions, such as supplier invoices blocked for payment, by following your team's written procedures. An agent posts the fix in SAP when the change is under your limit and asks a person to approve it when it is over. Includes the Business Operations app and eight procedures for supplier invoices. For finance and SAP teams that clear these exceptions by hand today. | [Business Process Agents on AWS for SAP](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap) |
 <!-- use-cases:end -->
 
 The use cases in this checkout that list their pages (`docs:` in `manifest.yaml`):
@@ -87,7 +87,7 @@ checkout, after the [quick start](../README.md#quick-start) has written `platfor
 <!-- use-cases:begin install -->
 ```bash
 # SAP exception handling
-./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.2.1
+./scripts/deploy.sh usecase add https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap --ref v0.3.0
 ```
 <!-- use-cases:end -->
 
@@ -120,8 +120,10 @@ The same commands work for any use case in another repository:
 `usecase add` copies the use case to `use-cases/<name>/`, links its skills and pages, and
 adds its `platform.example.yaml` entries to `platform.yaml` without changing any value
 you set. It refuses a use case written for another version of `docs/PLATFORM_INTERFACE.md`.
-git ignores the folders it adds. `usecase remove` deletes the folder and its links, and
-refuses while `platform.yaml` still names the use case. Neither command changes a
+git ignores the folders it adds (`.git/info/exclude`). `usecase remove` deletes the folder
+and its links after asking (`--yes` skips the question), and refuses while `platform.yaml`
+still names the use case, or while the folder is a git clone or holds changes git has not
+committed (`--force` deletes it anyway). Neither command changes a
 deployment. `CONTRIBUTING_USE_CASES.md` ("Use cases from other repositories") gives the
 steps.
 

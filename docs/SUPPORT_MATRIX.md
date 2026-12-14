@@ -14,6 +14,7 @@ customer production approval.
 | Distributed copies | **Implemented; automated evidence** | Configuration and stack contracts synthesize; each account is an independent centralized copy. No v0.1.0 multi-account live rehearsal |
 | Production mode | **Implemented; not launch-approved** | Fail-closed controls and retained lifecycle synthesize and have automated tests. No production deployment, restore rehearsal, or operational readiness approval |
 | Regions other than `us-east-1` | **Customer validation required** | Service and model availability vary. Web search is enabled automatically only in its declared launch Regions. Run `doctor`, build, and full verification in the selected Region |
+| Knowledge layer | **Implemented; automated evidence** | Synth and unit tests only; no live deployment yet. Managed knowledge bases exist in a subset of Regions ([supported Regions](https://docs.aws.amazon.com/bedrock/latest/userguide/kb-managed-regions.html)), and nothing in `design` or `doctor` checks the Region for them |
 
 ### Region tables used by `design`
 

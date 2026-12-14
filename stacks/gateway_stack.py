@@ -337,8 +337,15 @@ class GatewayStack(cdk.Stack):
                 exec_role = getattr(
                     self.synthesizer, "cloud_formation_execution_role_arn", None
                 )
-                if exec_role:
-                    interceptor_env["CFN_EXEC_ROLE_ARN"] = cdk.Fn.sub(exec_role)
+                if not exec_role:
+                    # Without it an extension trusts no parameter and refuses every call.
+                    raise ValueError(
+                        "gateway.interceptor_extensions needs the stack synthesizer's "
+                        "CloudFormation execution role (cloud_formation_execution_role_arn), "
+                        f"and {type(self.synthesizer).__name__} names none: synthesize "
+                        "with DefaultStackSynthesizer, or one that names the role"
+                    )
+                interceptor_env["CFN_EXEC_ROLE_ARN"] = cdk.Fn.sub(exec_role)
 
             self._interceptor_fn = _lambda.Function(
                 self,

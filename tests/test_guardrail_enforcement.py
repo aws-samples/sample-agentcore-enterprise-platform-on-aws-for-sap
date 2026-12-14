@@ -6,8 +6,9 @@ security.require_guardrails is one control with three moving parts — the IAM
 Null-deny on the runtime role, the baseline guardrail whose id the runtime
 injects, and the agent code that attaches it on model construction. The deny
 alone bricks every pattern (each inference call comes back AccessDenied), so
-these tests pin all three parts together, parsed from source — the CI test
-job has no aws-cdk-lib.
+these tests pin all three parts together. The IAM and the published version are
+read off synthesized templates in test_guardrail_version_synth.py; the agent
+plumbing is read from agent source here, since no template carries it.
 """
 
 import ast
@@ -26,8 +27,6 @@ import yaml
 
 from infra_utils.platform_config import PlatformConfig, to_env
 
-RUNTIME_STACK = REPO / "stacks" / "runtime_stack.py"
-GATEWAY_STACK = REPO / "stacks" / "gateway_stack.py"
 GUARDRAIL_ARTIFACT = REPO / "control-library" / "guardrails" / "egress-default.json"
 INTERCEPTOR = REPO / "tools" / "egress_interceptor" / "handler.py"
 AGENT_CODE = REPO / "agent-code"
@@ -81,43 +80,6 @@ def test_default_is_off():
 def test_to_env_carries_the_flag():
     config = PlatformConfig.model_validate({"security": {"require_guardrails": True}})
     assert to_env(config)["REQUIRE_GUARDRAILS"] == "true"
-
-
-# ── IAM source drift (same approach as test_runtime_role_scoping) ──
-
-
-def _statement(sid: str) -> ast.Call:
-    tree = ast.parse(RUNTIME_STACK.read_text())
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and getattr(node.func, "attr", None) == "PolicyStatement"
-            and any(
-                kw.arg == "sid"
-                and isinstance(kw.value, ast.Constant)
-                and kw.value.value == sid
-                for kw in node.keywords
-            )
-        ):
-            return node
-    raise AssertionError(f"no PolicyStatement with sid {sid!r} in runtime_stack.py")
-
-
-def test_deny_ungoverned_inference_is_a_null_condition_deny():
-    stmt = _statement("DenyUngovernedInference")
-    kwargs = {kw.arg: kw.value for kw in stmt.keywords}
-    assert kwargs["effect"].attr == "DENY", "the enforcement statement must deny"
-    condition_src = ast.unparse(kwargs["conditions"])
-    assert "'Null'" in condition_src
-    assert "'bedrock:GuardrailIdentifier'" in condition_src
-
-
-def test_apply_guardrail_is_scoped_to_the_baseline_guardrail():
-    stmt = _statement("ApplyBaselineGuardrail")
-    kwargs = {kw.arg: kw.value for kw in stmt.keywords}
-    resources_src = ast.unparse(kwargs["resources"])
-    assert "attr_guardrail_arn" in resources_src
-    assert "'*'" not in resources_src, "ApplyGuardrail must not be wildcarded"
 
 
 # ── agent plumbing drift ──
@@ -194,25 +156,6 @@ def test_published_version_is_used(agent, monkeypatch):
 
 
 # ── published version + filter strength drift ──
-
-
-@pytest.mark.parametrize("stack", [RUNTIME_STACK, GATEWAY_STACK])
-def test_stacks_pass_the_published_version(stack):
-    source = stack.read_text()
-    # The stacks publish through infra_utils.guardrail_policy.published_version.
-    assert "published_version(" in source
-    assert "guardrail_version.attr_version" in source
-    assert "guardrail.attr_version" not in source, (
-        "attr_version on the guardrail is DRAFT"
-    )
-    helper = (REPO / "infra_utils" / "guardrail_policy.py").read_text()
-    assert "CfnGuardrailVersion" in helper
-    assert "sha256" in helper, "the version must track a hash of the definition"
-
-
-def test_runtime_stack_records_the_pinned_version():
-    source = RUNTIME_STACK.read_text()
-    assert "/version" in source and "SSMGuardrailVersion" in source
 
 
 def test_prompt_attack_is_not_high():

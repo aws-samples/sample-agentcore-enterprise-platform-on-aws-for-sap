@@ -14,7 +14,7 @@ sap.subscribe(stack, queue=q, dlq=dlq, systems=["s4"])  # only for one in its `i
 `claim` writes `layers/sap/claims/<use case>`, which the layer's interceptor check
 reads: a SAP call from a client no claim names is refused, read or write. The caller
 key is the calling app, `client_id` on a Cognito token and `azp` on an Entra one
-(including a person's, whose `azp` is the console app). `claim` and `permits` refuse
+(including a person's, whose `azp` is the web app the person signed in to). `claim` and `permits` refuse
 at synth anything outside the operator's ceiling, `layers.sap.access.<use case>`.
 
 A claimed write with `governed_by: None` passes the layer's check only while Cedar
@@ -107,23 +107,30 @@ def _covers(prefixes: list[str]) -> bool:
     return any(names.TARGET_PREFIX.startswith(p) for p in prefixes)
 
 
+def unscanned_sap_tools(platform) -> list[str]:
+    """The `security.egress_unscanned_responses` entries on a SAP target."""
+    return [
+        t
+        for t in platform.security.egress_unscanned_responses
+        if t.startswith((names.TARGET_PREFIX, names.LEGACY_TARGET_PREFIX))
+    ]
+
+
 def require_check(platform, sap: SapConfig) -> None:
     """Refuse a synth with SAP systems but without the layer's check in the interceptor.
 
     Without it nothing refuses an unclaimed client's SAP call or `odata_delete`.
     Its prefixes must stay inside the SAP targets, or it would refuse other tenants'.
-    And no SAP tool may be left out of the egress guardrail's response scan: what it
-    returns is SAP data, which the production floor screens.
+    And under `deployment.mode: production` no SAP tool may be left out of the egress
+    guardrail's response scan: what it returns is SAP data, which the production
+    floor screens. Outside production the layer's stack warns instead.
     """
-    unscanned = [
-        t
-        for t in platform.security.egress_unscanned_responses
-        if t.startswith((names.TARGET_PREFIX, names.LEGACY_TARGET_PREFIX))
-    ]
-    if unscanned:
+    unscanned = unscanned_sap_tools(platform)
+    if unscanned and platform.deployment.mode == "production":
         raise ValueError(
-            f"security.egress_unscanned_responses names SAP tools {unscanned}: a SAP "
-            "response is SAP data, and the egress guardrail always scans it"
+            f"security.egress_unscanned_responses names SAP tools {unscanned}, which "
+            "deployment.mode: production refuses: a SAP response is SAP data, and the "
+            "production floor scans it"
         )
     if not sap.systems:
         return
@@ -269,7 +276,7 @@ class SapAccess:
         Named `policy_name(..., <use case>, "sap_<system>_read")` and created one at
         a time after `after`. A write permit names only the writes the system has on:
         CreatePolicy refuses an action the target does not list. Under obo a read is
-        a person's (scope None: the console app's `azp`), and SAP authorizes the person.
+        a person's (scope None: the `azp` of the web app the person signed in to), and SAP authorizes the person.
         """
         write = {s: list(ops) for s, ops in (write or {}).items() if ops}
         self._within(read, write)
@@ -291,16 +298,15 @@ class SapAccess:
         for system in sorted({*read, *write}, key=list(self.config.systems).index):
             cfg = self.config.systems[system]
             target = names.sap_target(system)
-            key = system.replace("-", "_")
             specs = []
             if system in read:
                 needs = None if cfg.flow == "obo" else read_scope
                 tools = [tool_name(target, t) for t in names.LISTED_READ_TOOLS]
-                specs.append((f"sap_{key}_read", tools, needs))
+                specs.append((names.sap_policy_id(system, "read"), tools, needs))
             ops = [op for op in cfg.writes if op in write.get(system, [])]
             if ops:
                 tools = [tool_name(target, names.WRITE_TOOLS[op]) for op in ops]
-                specs.append((f"sap_{key}_write", tools, write_scope))
+                specs.append((names.sap_policy_id(system, "write"), tools, write_scope))
             created += add_policies(
                 stack,
                 [

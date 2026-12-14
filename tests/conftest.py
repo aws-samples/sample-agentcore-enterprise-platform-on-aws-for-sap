@@ -28,7 +28,7 @@ import os
 os.environ.setdefault("PLATFORM_ALLOW_PLACEHOLDERS", "1")
 
 # The CDK CLI tells an app which stacks to bundle; `python app.py` alone means
-# all of them, which would build a use case's console (npm) on every
+# all of them, which would build a use case's app (npm) on every
 # in-process synth. Tests assert on templates, never on bundled assets.
 os.environ.setdefault("CDK_CONTEXT_JSON", '{"aws:cdk:bundling-stacks": []}')
 
@@ -37,8 +37,8 @@ os.environ.setdefault("CDK_CONTEXT_JSON", '{"aws:cdk:bundling-stacks": []}')
 # itself pass their own environ.
 os.environ.setdefault("AGENTCORE_SKIP_AZ_PINNING", "1")
 
-# An exported AWS_REGION that differs from a config's `region` stops preflight and the
-# synth, so a developer's shell would fail tests that CI passes. A test of that check sets
-# its own.
+# An exported AWS_REGION fills a config that names no `region` and draws a warning
+# beside one that does, so a developer's shell would change what tests see. A test of
+# that sets its own.
 for _name in ("AWS_REGION", "AWS_DEFAULT_REGION"):
     os.environ.pop(_name, None)

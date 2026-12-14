@@ -5,27 +5,22 @@
 The metric names and dimensions in the observability stack were read off a
 live deployment — the AWS/Bedrock-AgentCore namespace is not documented well
 enough to guess, and a wrong dimension is an alarm that can never fire. The
-CI test job has no aws-cdk-lib, so the stack-side facts are pinned as source
-drift, same approach as test_guardrail_enforcement.py.
+stack-side facts are read off a synthesized template.
 """
 
-import re
+import json
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from app_synth import synth_app
 from pydantic import ValidationError
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from infra_utils.platform_config import PlatformConfig, to_env
-
-OBS_STACK = (REPO / "stacks" / "observability_stack.py").read_text()
-RUNTIME_STACK = (REPO / "stacks" / "runtime_stack.py").read_text()
-APP = (REPO / "app.py").read_text()
-
 
 # ── config ──
 
@@ -84,48 +79,72 @@ def test_platform_team_preset_enables_alarms():
     assert config.observability.alarms is True
 
 
-# ── stack source drift (live-verified facts) ──
+# ── synthesized stacks (live-verified facts) ──
 
 
-def test_stack_uses_the_live_verified_namespaces():
-    assert '"AWS/Bedrock-AgentCore"' in OBS_STACK
+@pytest.fixture(scope="module")
+def alarmed():
+    """Resources by stack suffix, with alarms on and the orchestrator replaced once."""
+    config = {
+        "observability": {"alarms": True, "alarm_email": "ops@corpmail.io"},
+        "agents": {"orchestrator_runtime_generation": 2},
+    }
+    result, out = synth_app(yaml.safe_dump(config))
+    assert result.returncode == 0, result.stderr[-2000:]
+
+    def resources(stack: str, type_: str) -> dict:
+        path = out / f"agentcore-workshop-dev-{stack}.template.json"
+        return {
+            lid: r.get("Properties", {})
+            for lid, r in json.loads(path.read_text())["Resources"].items()
+            if r["Type"] == type_
+        }
+
+    return resources
+
+
+def _alarms(alarmed) -> list[dict]:
+    alarms = list(alarmed("observability", "AWS::CloudWatch::Alarm").values())
+    assert alarms
+    return alarms
+
+
+def test_stack_uses_the_live_verified_namespaces(alarmed):
+    namespaces = {a["Namespace"] for a in _alarms(alarmed)}
     # Model inference is a separate, account-level namespace.
-    assert '"AWS/Bedrock"' in OBS_STACK
+    assert {"AWS/Bedrock-AgentCore", "AWS/Bedrock"} <= namespaces
 
 
-def test_missing_data_never_breaches():
+def test_missing_data_never_breaches(alarmed):
     # Error metrics only emit when nonzero — missing data is good news, not
     # an alarm. Without this every quiet period would flap INSUFFICIENT_DATA.
-    assert "TreatMissingData.NOT_BREACHING" in OBS_STACK
+    assert {a["TreatMissingData"] for a in _alarms(alarmed)} == {"notBreaching"}
 
 
-# The Name dimension on runtime metrics is the runtime's AgentCore name +
-# "::DEFAULT". RuntimeStack and ObservabilityStack derive that name
-# independently; this regex extracts the normalization idiom from both files
-# so a rename on either side fails here instead of silently un-matching every
-# runtime alarm's dimensions.
-RT_NAME_RE = re.compile(
-    r'f"\{project_name\}_\{environment\}_\{(\w+)\}"\.replace\("-", "_"\)'
-)
+def test_runtime_name_dimension_matches_runtime_stack(alarmed):
+    # The Name dimension on runtime metrics is the runtime's AgentCore name +
+    # "::DEFAULT". RuntimeStack and ObservabilityStack derive that name
+    # independently, so a rename on either side must fail here instead of
+    # silently un-matching every runtime alarm's dimensions.
+    runtimes = alarmed("runtime-orchestrator", "AWS::BedrockAgentCore::Runtime")
+    (name,) = [r["AgentRuntimeName"] for r in runtimes.values()]
+    assert name.endswith("_g2")
+    dimensions = {
+        d["Value"]
+        for a in _alarms(alarmed)
+        for d in a.get("Dimensions", [])
+        if d["Name"] == "Name"
+    }
+    assert dimensions == {f"{name}::DEFAULT"}
 
 
-def _normalized(match: re.Match) -> str:
-    return match.group(0).replace(match.group(1), "x")
-
-
-def test_runtime_name_dimension_matches_runtime_stack():
-    obs = RT_NAME_RE.search(OBS_STACK)
-    rt = RT_NAME_RE.search(RUNTIME_STACK)
-    assert obs, "observability stack lost the rt_name derivation"
-    assert rt, "runtime stack lost the rt_name derivation"
-    assert _normalized(obs) == _normalized(rt)
-    assert "orchestrator_runtime_generation" in OBS_STACK
-    assert "runtime_generation=orchestrator_runtime_generation" in APP
-    assert "::DEFAULT" in OBS_STACK, "runtime metrics need the endpoint suffix"
-
-
-def test_runtime_replacement_creates_a_new_log_delivery_source():
-    assert 'resource_name == "runtime-orchestrator"' in OBS_STACK
-    assert 'f"Source{safe_name}{delivery_id_suffix}"' in OBS_STACK
-    assert 'f"Delivery{safe_name}{delivery_id_suffix}"' in OBS_STACK
-    assert "delivery_name_suffix" in OBS_STACK
+def test_runtime_replacement_creates_a_new_log_delivery_source(alarmed):
+    sources = alarmed("observability", "AWS::Logs::DeliverySource")
+    assert sources["SourceRuntimeorchestratorG2"]["Name"].endswith(
+        "-runtime-orchestrator-app-logs-g2"
+    )
+    assert "DeliveryRuntimeorchestratorG2" in alarmed(
+        "observability", "AWS::Logs::Delivery"
+    )
+    # Only the replaced runtime's binding moves; the others keep their IDs.
+    assert {"SourceGateway", "SourceMemory"} <= set(sources)

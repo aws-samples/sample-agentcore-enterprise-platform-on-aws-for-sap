@@ -10,7 +10,9 @@ On the first SAP system its claim (`layers/sap/claims/hello-sap`) reads:
 - a SAP read answers: the first page of the system's service catalog. A
   `success: false` answer (a SAP 401, say) is a failure;
 - a SAP write is refused, because the claim names none;
-- under Cedar ENFORCE, the reader is not offered any SAP write tool.
+- under Cedar ENFORCE, the reader is not offered any SAP write tool;
+- last, the agent refuses a call without a bearer, and answers the reader by calling a SAP
+  read tool on that system.
 
 The reader signs in the way sap_kit/mcp_gateway_proxy.py does (Cognito
 client_credentials). Exits 0 with `OK: ...`, 1 with `FAIL: ...`; `deploy.sh verify`
@@ -34,6 +36,46 @@ def _text(result: dict) -> str:
     return " ".join(c.get("text", "") for c in body.get("content") or [])
 
 
+QUESTION = "Using your tools, name one service in the SAP service catalog."
+
+
+def _check_agent(raw, token, region: str, target: str) -> None:
+    """The agent refuses a call without a bearer, and answers its reader through a SAP read."""
+    import uuid
+
+    from sap_kit.agent_call import AgentError, ask
+
+    arn = raw(f"runtimes/{NAME}/arn")
+    session = f"{NAME}-verify-{uuid.uuid4()}"
+    try:
+        ask(arn, region, None, QUESTION, session=session, timeout=15)
+    except AgentError as e:
+        if e.status == 0:
+            sys.exit(f"FAIL: the agent runtime could not be reached: {e}")
+        if e.status not in (401, 403):
+            sys.exit(
+                f"FAIL: the agent runtime answered a call without a bearer with {e.status}"
+            )
+    else:
+        sys.exit("FAIL: the agent runtime answered a call without a bearer")
+    channel = None
+    try:
+        answer = ask(arn, region, token(), QUESTION, session=session, channel=channel)
+    except AgentError as e:
+        cause = "could not be reached" if e.status == 0 else "refused its reader"
+        sys.exit(f"FAIL: the agent {cause}: {e}")
+    if answer.error or not answer.finished:
+        sys.exit(
+            f"FAIL: the agent did not finish a run: {answer.error or 'stream ended'}"
+        )
+    if not answer.text.strip():
+        sys.exit("FAIL: the agent finished with an empty answer")
+    if not any(t.startswith(f"{target}___") for t in answer.tools):
+        sys.exit(
+            f"FAIL: the agent answered without a {target}___ tool; it called {answer.tools}"
+        )
+
+
 def main() -> int:
     # Imported here so a missing dependency is reported as FAIL:, not a traceback.
     import boto3
@@ -52,6 +94,13 @@ def main() -> int:
             return json.loads(ssm.get_parameter(Name=full)["Parameter"]["Value"])
         except ssm.exceptions.ParameterNotFound:
             sys.exit(f"FAIL: {full} not found; are the SAP layer and {NAME} deployed?")
+
+    def raw(name: str) -> str:
+        full = f"/{project}/{env}/{name}"
+        try:
+            return ssm.get_parameter(Name=full)["Parameter"]["Value"]
+        except ssm.exceptions.ParameterNotFound:
+            sys.exit(f"FAIL: {full} not found; is the use case deployed?")
 
     claim = param(f"layers/sap/claims/{NAME}")
     if not claim.get("read"):
@@ -112,10 +161,16 @@ def main() -> int:
     ):
         sys.exit(f"FAIL: a SAP write was not refused: {json.dumps(result)[:300]}")
 
+    _check_agent(raw, token, region, target)
+
     print(
         f"OK: {NAME}'s reader read SAP system {system} through {target}, was refused "
         "odata_update"
         + (", and is offered no SAP write" if enforced else " (Cedar not enforcing)")
+    )
+    print(
+        f"OK: {NAME}'s agent refuses a call without a bearer and answered its reader "
+        f"through {target}"
     )
     return 0
 

@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The use-case extension point: manifests, opt-in, prerequisites, namespace.
 
-Pure-Python (the CI pytest job has no aws_cdk). The synth half — that an
-enabled use case's stack actually builds — is covered by check-contract.sh
-via tests/fixtures/contract/usecase.yaml.
+Pure-Python, over tests/fixtures/platform/'s use cases or a manifest built here, so it
+holds with every shipped use case removed. The synth half — that an enabled use case's
+stack actually builds — is check-contract.sh over each use case's fixtures/contract/.
 """
 
 from pathlib import Path
@@ -35,17 +35,16 @@ def fixture_roots(monkeypatch):
     )
 
 
-def test_reference_use_case_is_discoverable():
-    found = discover_use_cases()
-    assert "hello-platform" in found
-    m = found["hello-platform"]
+def test_a_use_case_folder_is_discovered_from_its_manifest():
+    found = discover_use_cases(FIXTURES / "use-cases")
+    m = found["tenant-a"]
     assert m.owner and m.summary  # contribution requirements, not decoration
-    assert m.requires == ["gateway"]
-    assert m.stacks == ["uc-hello-platform"]
+    assert m.requires == ["auth", "gateway"]
+    assert m.stacks == ["uc-tenant-a"]
 
 
-def test_unknown_use_case_is_a_validation_error():
-    with pytest.raises(ValueError, match="hello-platform"):
+def test_unknown_use_case_is_a_validation_error(fixture_roots):
+    with pytest.raises(ValueError, match="tenant-a"):
         # The error must LIST what is available, not just refuse.
         PlatformConfig.model_validate({"use_cases": {"no-such-thing": {}}})
 
@@ -55,12 +54,12 @@ def test_nothing_deploys_without_opt_in():
     assert not any("uc-" in s for s in config.expected_stacks())
 
 
-def test_enabled_use_case_joins_the_footprint():
-    config = PlatformConfig.model_validate({"use_cases": {"hello-platform": {}}})
-    assert config.expected_stacks()[-1] == "agentcore-workshop-dev-uc-hello-platform"
+def test_enabled_use_case_joins_the_footprint(fixture_roots):
+    config = PlatformConfig.model_validate({"use_cases": {"tenant-a": {}}})
+    assert config.expected_stacks()[-1] == "agentcore-workshop-dev-uc-tenant-a"
 
 
-def test_requires_is_checked_per_federation_role():
+def test_requires_is_checked_per_federation_role(fixture_roots):
     # A federated WORKLOAD account has no local gateway: a gateway-requiring
     # use case must be refused there, with the reason in the message...
     config = PlatformConfig.model_validate(
@@ -70,13 +69,13 @@ def test_requires_is_checked_per_federation_role():
                 "platform_account": "111111111111",
                 "workload_accounts": ["222222222222"],
             },
-            "use_cases": {"hello-platform": {}},
+            "use_cases": {"tenant-a": {}},
         }
     )
     with pytest.raises(ValueError, match="gateway"):
         config.expected_stacks("222222222222")
     # ...and allowed on the platform side, which runs the gateway.
-    assert any("uc-hello-platform" in s for s in config.expected_stacks("111111111111"))
+    assert any("uc-tenant-a" in s for s in config.expected_stacks("111111111111"))
 
 
 def test_uc_namespace_is_enforced():
@@ -148,14 +147,14 @@ def test_an_installed_use_case_may_stay_named_while_disabled(fixture_roots):
 
 
 @pytest.fixture
-def two_use_cases(monkeypatch):
-    """hello-platform and a copy of it, so two use cases share the Gateway."""
-    real = discover_use_cases()["hello-platform"]
-    copy = real.model_copy(update={"name": "hello-copy", "stacks": ["uc-hello-copy"]})
+def two_use_cases(fixture_roots, monkeypatch):
+    """tenant-a and a copy of it, so two use cases share the Gateway."""
+    real = pc.discover_use_cases()["tenant-a"]
+    copy = real.model_copy(update={"name": "tenant-copy", "stacks": ["uc-tenant-copy"]})
     monkeypatch.setattr(
-        pc, "discover_use_cases", lambda: {"hello-platform": real, "hello-copy": copy}
+        pc, "discover_use_cases", lambda: {"tenant-a": real, "tenant-copy": copy}
     )
-    return {"hello-platform": {}, "hello-copy": {}}
+    return {"tenant-a": {}, "tenant-copy": {}}
 
 
 @pytest.mark.parametrize(
@@ -170,7 +169,7 @@ def test_two_use_cases_without_cedar_enforce_warn(two_use_cases, cedar, state):
         {"use_cases": two_use_cases, "security": {"cedar": cedar}}
     )
     assert config.cedar_warning.startswith(
-        f"{state}, and 2 use cases share the Gateway (hello-copy, hello-platform)"
+        f"{state}, and 2 use cases share the Gateway (tenant-a, tenant-copy)"
     )
     assert "security.cedar.mode: ENFORCE" in config.cedar_warning
     assert config.cedar_warning in config.warnings
@@ -180,7 +179,7 @@ def test_two_use_cases_without_cedar_enforce_warn(two_use_cases, cedar, state):
 def test_one_use_case_or_cedar_enforce_does_not_warn(two_use_cases):
     enforce = {"enabled": True, "mode": "ENFORCE"}
     for raw in (
-        {"use_cases": {"hello-platform": {}}},
+        {"use_cases": {"tenant-a": {}}},
         {"use_cases": two_use_cases, "security": {"cedar": enforce}},
     ):
         config = PlatformConfig.model_validate(raw)

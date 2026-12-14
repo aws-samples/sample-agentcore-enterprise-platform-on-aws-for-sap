@@ -1,0 +1,66 @@
+# Parity fixture: presets/production.yaml with the knowledge layer and one base, so
+# check-contract.sh proves the layer synthesizes under deployment.mode: production, and
+# check-security.sh's template and cdk-nag scans cover its production stack. No installed
+# use case requires the layer. Keep the rest in step with the preset.
+project: agentcore-production
+environment: prod
+region: us-east-1
+
+deployment:
+  mode: production
+  strategy: centralized
+  platform_account: "000000000000"
+
+identity:
+  idp: entra_id
+  mode: brokered
+  tenant_id: 00000000-0000-0000-0000-000000000000
+  client_id: REPLACE_ME
+  client_secret_name: agentcore/idp-client-secret
+
+agents:
+  pattern: strands-agent
+  model_id: us.anthropic.claude-sonnet-4-6
+  allowed_models:
+    - us.anthropic.claude-sonnet-4-6
+  memory:
+    event_expiry_days: 30
+
+gateway:
+  # Production requires an explicit decision instead of region-dependent auto.
+  web_search: "off"
+  tools: [sample-tool]
+  interceptor_extensions:
+    - path: layers/knowledge/knowledge_check
+      target_prefixes: [kb-]
+      request_headers: true
+
+security:
+  networking: true
+  cloudtrail_alerting: true
+  resource_policies: true
+  egress_filter: true
+  require_guardrails: true
+  cedar:
+    enabled: true
+    mode: ENFORCE
+  traceability: true
+  org_id: o-example1234
+
+observability:
+  transaction_search: true
+  alarms: true
+  alarm_email: ops@REPLACE_ME.invalid
+  log_retention_days: 90
+
+layers:
+  knowledge:
+    bases:
+      policies:
+        description: Example policies
+        acl: false
+        connectors:
+          - type: SHAREPOINT
+            secret_name: kb/sharepoint
+            tenant_id: 11111111-2222-3333-4444-555555555555
+            site_urls: [https://contoso.sharepoint.com/sites/policies]

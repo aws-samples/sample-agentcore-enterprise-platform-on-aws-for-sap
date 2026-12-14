@@ -294,14 +294,14 @@ sign-in. It needs the platform in
 person's token is exchanged twice, each time with Entra's on-behalf-of grant:
 
 ```
-console sign-in: token for the platform app
+app sign-in: token for the platform app
   -> Gateway (hop one, as the platform app; asks for gateway_scopes)
   -> token for the server app  ->  the system's AWS for SAP MCP Server
   -> server (hop two, as the server app; asks for scopes)
   -> token for the SAP app  ->  SAP: SOIDC trust, token claim mapped to the person's SU01 user
 ```
 
-There are three Entra apps, one for each audience. So a console token is neither a credential
+There are three Entra apps, one for each audience. So the token from a person's sign-in to a use case's app is neither a credential
 for the server nor an SAP logon by itself:
 
 | App | Is | Its token is for |
@@ -385,7 +385,7 @@ poller, a batch) cannot use `obo`. Give the system an
   `azp` check are tested at synth only. Test one read as a person before you rely on it.
 - **The runtime's check trusts anything that holds the platform app's secret.** The runtime
   accepts a token for the server app whose `azp` is the platform app. Anyone who has the
-  platform app's client secret can get such a token without a console sign-in. So can the
+  platform app's client secret can get such a token without a person signing in to an app. So can the
   platform app itself, when it gets a token for the server app outside the Gateway. Protect that
   secret as a credential for every `obo` system. The layer does not configure Entra
   pre-authorization (`preAuthorizedApplications`) on the server app. Set it yourself if your

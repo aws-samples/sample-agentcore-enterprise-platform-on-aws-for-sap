@@ -77,3 +77,24 @@ They go outside the Gateway because no model and no run is behind their calls.
 The [SAP layer walkthrough](walkthrough.md) describes how a
 use case is given that path (`bypass_gateway`), and [Add gateway tools](../../docs/GATEWAY_TARGETS.md)
 describes how to add a target.
+
+## Legacy resource names
+
+Some of the layer's names start with `bo_sap_` or `business-operations-sap-`. The SAP
+exception-handling use case (`business-operations`) created these resources before the layer
+existed, and the layer took them over unchanged:
+
+| Name | Resource |
+|---|---|
+| `bo_sap_<system>_<hash>` | Each system's AWS for SAP MCP Server runtime |
+| `business-operations-sap-<system>-<hash>`, and `...-gw` | Each system's OAuth2 credential providers in AgentCore Identity |
+| `AWSForSAP-MCP-Server-ExecutionRole-<id>` | Each runtime's execution role. Its id is hashed with the seed `business-operations` |
+| `business-operations` in descriptions, and the cost tag `uc-business-operations-sap` | The resources above |
+| `business-operations-sap-` | The targets' first prefix. The layer's check still accepts it beside `sap-`, so that no SAP call goes unchecked while a deployment renames its targets |
+
+AWS fixes these names when it creates the resource, and the hash seed is part of each name.
+A stack refactor moves a resource only when its properties are unchanged. So a new name or seed
+would replace every runtime, role and provider in every deployment, and with each runtime the ARN
+that its Gateway target calls. The names stay as they are.
+New names do not use them: targets are `sap-<system>`, and the layer's own resources take the
+deployment's names.

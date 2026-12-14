@@ -1,0 +1,32 @@
+{
+  "name": "@sap-kit/app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "//": "Source only: an app installs a copy through `file:` with install-links=true, and its own Vite, tsc and vitest compile it. Peers only, never dependencies: the copy's imports resolve from the web app's node_modules. The optional peers serve parts an app may not use.",
+  "peerDependencies": {
+    "@base-ui/react": "^1.9.0",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.2",
+    "lucide-react": "^0.562.0",
+    "oidc-client-ts": "^3.5.0",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-markdown": "^10.1.0",
+    "react-oidc-context": "^3.3.1",
+    "react-router": "^8.5.3",
+    "remark-gfm": "^4.0.1",
+    "sonner": "^2.0.8"
+  },
+  "peerDependenciesMeta": {
+    "cmdk": { "optional": true },
+    "oidc-client-ts": { "optional": true },
+    "react-markdown": { "optional": true },
+    "react-oidc-context": { "optional": true },
+    "react-router": { "optional": true },
+    "remark-gfm": { "optional": true },
+    "sonner": { "optional": true }
+  }
+}

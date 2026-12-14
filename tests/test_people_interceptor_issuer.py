@@ -123,7 +123,7 @@ def ic(monkeypatch):
         "RESOURCE_PARAMETER": "/p/e/people-gateway/url",
     }.items():
         monkeypatch.setenv(k, v)
-    for k in ("ISSUER", "CLIENT_NAMES", "CLAIMS_PATH", "USER_POOL_ID"):
+    for k in ("ISSUER", "CLIENT_NAMES", "USER_POOL_ID"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(mod, "_metadata", lambda: META)
     monkeypatch.setattr(mod, "_jwks", lambda: _Keys(KEYS))
@@ -362,15 +362,6 @@ def test_no_subject_is_refused(ic, monkeypatch, oid):
 def test_no_audience_configured_admits_no_one(ic, monkeypatch):
     monkeypatch.setenv("AUDIENCE", "")
     assert _refused(ic.handler(_event(_token())))
-
-
-def test_claims_from_the_input_are_held_to_the_issuer(ic, monkeypatch):
-    monkeypatch.setenv("CLAIMS_PATH", "mcp.gatewayRequest.context.claims")
-    event = _event("x")
-    event["mcp"]["gatewayRequest"]["context"] = {"claims": _claims(iss="https://other")}
-    assert _refused(ic.handler(event))
-    event["mcp"]["gatewayRequest"]["context"] = {"claims": _claims()}
-    assert not _refused(ic.handler(event))
 
 
 # ── groups from the pool ──

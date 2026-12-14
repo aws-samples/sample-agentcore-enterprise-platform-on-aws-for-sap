@@ -6,6 +6,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
+import infra_utils.platform_config as pc
 from infra_utils.platform_config import (
     PlatformConfig,
     design_plan,
@@ -13,36 +16,47 @@ from infra_utils.platform_config import (
 )
 
 PRESETS = Path(__file__).resolve().parents[1] / "presets"
+USE_CASES = Path(__file__).resolve().parent / "fixtures" / "platform" / "use-cases"
+
+
+@pytest.fixture
+def fixture_use_cases(monkeypatch):
+    """The platform tests' own use cases stand in for the installed ones."""
+    monkeypatch.setattr(
+        pc, "discover_use_cases", lambda: pc._discover(USE_CASES, pc.UseCaseManifest)
+    )
 
 
 def text(config: PlatformConfig, account: str = "") -> str:
     return "\n".join(design_plan(config, account))
 
 
-def test_greenfield_plan_names_the_footprint_and_deploys_nothing():
-    t = text(load_platform_config(PRESETS / "greenfield.yaml"))
+def test_greenfield_plan_names_the_footprint_and_deploys_nothing(fixture_use_cases):
+    config = load_platform_config(PRESETS / "greenfield.yaml")
+    t = text(config)
     assert "Topology: centralized" in t
     assert "Sign-in: cognito" in t
-    assert "Stacks (6):" in t
+    assert f"Stacks ({len(config.expected_stacks())}):" in t
     assert "agentcore-workshop-dev-gateway" in t
     assert "Controls on: none" in t
     assert "Use cases: none enabled" in t
-    assert "  hello-platform  (use-cases/hello-platform/walkthrough.md)" in t
+    # Each installed use case is offered with the page to start from.
+    assert "tenant-a" in t and "use-cases/tenant-a/walkthrough.md" in t
     assert "Nothing has been deployed" in t
 
 
-def test_controls_and_use_cases_show_up():
+def test_controls_and_use_cases_show_up(fixture_use_cases):
     c = PlatformConfig(
         project="proj",
         security={"networking": True, "require_guardrails": True},
         observability={"alarms": True, "alarm_email": "ops@corp.internal"},
-        use_cases={"hello-platform": {}},
+        use_cases={"tenant-a": {}},
     )
     t = text(c)
     assert "private networking (VPC mode)" in t
     assert "guardrail-enforced inference" in t
     assert "alarms + dashboard" in t
-    assert "hello-platform  (uc-hello-platform)" in t
+    assert "uc-tenant-a" in t
     assert "proj-dev-networking" in t
 
 

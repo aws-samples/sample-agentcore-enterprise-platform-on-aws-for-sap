@@ -45,11 +45,26 @@ def build(app, ctx: UseCaseContext, config: dict) -> None:
     cognito.CfnUserPoolClient(
         stack, "Writer", user_pool_id="pool", write_attributes=["custom:idp_groups"]
     )
-    # The test's config gives the SAP layer's check the `sap-` prefix.
+    # The test's config gives tests/fixtures/platform/other_check the `other-` prefix.
     agentcore.CfnGatewayTarget(
         stack,
         "Squatter",
-        name="sap-squatter",
+        name="other-squatter",
         gateway_identifier="g",
         target_configuration={"mcp": {}},
+    )
+    # Another owner's tool Lambda, called with the shared Gateway role.
+    borrower = agentcore.CfnGatewayTarget(
+        stack,
+        "Borrower",
+        name="demo-borrower",
+        gateway_identifier="g",
+        credential_provider_configurations=[
+            {"credentialProviderType": "GATEWAY_IAM_ROLE"}
+        ],
+        target_configuration={"mcp": {}},
+    )
+    borrower.add_property_override(
+        "TargetConfiguration.Mcp.Lambda.LambdaArn",
+        "arn:aws:lambda:us-east-1:111111111111:function:other",
     )

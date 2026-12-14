@@ -276,6 +276,13 @@ class SapLayerStack(cdk.Stack):
         self._network = (
             self._network_config() if security.networking and sap.systems else None
         )
+        if unscanned := access.unscanned_sap_tools(ctx.platform):
+            cdk.Annotations.of(self).add_warning_v2(
+                "sap-layer:unscanned-responses",
+                f"security.egress_unscanned_responses names SAP tools {unscanned}: the "
+                "egress guardrail does not scan what they return, which is SAP data. "
+                "deployment.mode: production refuses this.",
+            )
         for system in sap.obo_direct_systems():
             cdk.Annotations.of(self).add_warning_v2(
                 "sap-layer:obo-unattended",
@@ -981,7 +988,14 @@ def cloudformation_writer(stack: cdk.Stack) -> str:
     """The session a stack deploy writes as: this app's bootstrap execution role in
     session `AWSCloudFormation`. The check trusts exactly this writer (the platform
     hands the interceptor the same role as CFN_EXEC_ROLE_ARN)."""
-    role = stack.synthesizer.cloud_formation_execution_role_arn
+    role = getattr(stack.synthesizer, "cloud_formation_execution_role_arn", None)
+    if not role:
+        raise ValueError(
+            "the SAP layer trusts a parameter only when CloudFormation wrote it as "
+            "the stack synthesizer's execution role (cloud_formation_execution_role_arn), "
+            f"and {type(stack.synthesizer).__name__} names none: synthesize with "
+            "DefaultStackSynthesizer, or one that names the role"
+        )
     return cdk.Fn.sub(
         role.replace(":iam::", ":sts::", 1).replace(":role/", ":assumed-role/", 1)
         + "/AWSCloudFormation"

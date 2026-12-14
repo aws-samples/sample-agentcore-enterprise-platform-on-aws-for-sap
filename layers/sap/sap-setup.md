@@ -326,6 +326,22 @@ Cloud Services (ECS) manages the Web Dispatcher's certificate: ask ECS for one f
 layer sets `MCP_SERVER_SESSION_VERIFY`), and the certificate must chain to a publicly trusted CA
 ([threat-model.md](threat-model.md), SAP-12).
 
+**A certificate from an internal CA.** The AWS for SAP MCP Server has no setting for a custom CA
+bundle, so it cannot trust an internal CA. The layer has no setting that turns verification off,
+and none that allows `http://`. Instead, choose one of these:
+
+- **A public certificate on SAP.** Get one from a publicly trusted CA for a hostname in a domain
+  you own, and install it in the SSL Server Standard PSE. With DNS validation the CA checks that
+  you control the domain, not that SAP can be reached from the internet, so the hostname can
+  resolve to a private address. The name is published in Certificate Transparency logs.
+- **An SAP Web Dispatcher in front of SAP.** Give the Web Dispatcher the public certificate, and
+  set `base_url` to its hostname. Have the Web Dispatcher re-encrypt to SAP, and verify SAP's
+  internal certificate against your internal CA, which you import in its SSL Client PSE. Then each
+  hop is verified.
+- **An MCP server you run yourself.** Set `runtime_arn` to it
+  ([custom MCP server](reference/server.md#custom-mcp-server)). Its trust store is yours to build,
+  so it can trust your CA, and its certificate check becomes your responsibility.
+
 On `m2m-oidc` and `obo`, SAP also calls the identity provider (IdP) over TLS. That certificate
 chain goes in the **SSL Client** PSE ([sap-trust.md](sap-trust.md#strust-import-the-idps-full-chain)).
 

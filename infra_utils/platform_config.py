@@ -365,10 +365,7 @@ POSTURES: dict[str, dict] = {
         "identity": {**_ENTRA_PLACEHOLDER_IDENTITY, "mode": "direct"},
         "agents": {
             "model_id": "us.anthropic.claude-sonnet-4-6",
-            "allowed_models": [
-                "us.anthropic.claude-sonnet-4-6",
-                "us.anthropic.claude-haiku-5-5",
-            ],
+            "allowed_models": ["us.anthropic.claude-sonnet-4-6"],
             "memory": {"event_expiry_days": 30},
         },
         "gateway": {"web_search": "off"},
@@ -449,10 +446,7 @@ SHORTCUTS: dict[str, dict] = {
         "overlay": {
             "agents": {
                 "model_id": "us.anthropic.claude-sonnet-4-6",
-                "allowed_models": [
-                    "us.anthropic.claude-sonnet-4-6",
-                    "us.anthropic.claude-haiku-5-5",
-                ],
+                "allowed_models": ["us.anthropic.claude-sonnet-4-6"],
             },
             "security": {
                 "resource_policies": True,
@@ -1283,15 +1277,15 @@ class AgentsConfig(BaseModel):
         # invoke fails at runtime with AccessDenied, long after validation
         # said the config was fine. Catch it here instead.
         for m in v:
-            if re.search(
-                r"replace|example|changeme", m, re.IGNORECASE
-            ) or not re.fullmatch(
-                r"([a-z]{2,4}\.)?[a-z0-9-]+\.[a-z0-9][a-zA-Z0-9.:_-]*", m
+            if re.search(r"replace|example|changeme", m, re.IGNORECASE) or not (
+                re.fullmatch(r"([a-z]{2,4}\.)?[a-z0-9-]+\.[a-z0-9][a-zA-Z0-9.:_-]*", m)
+                or BEDROCK_MODEL_ARN_RE.fullmatch(m)
             ):
                 raise ValueError(
-                    f"not a Bedrock model id: {m!r}. Expected provider.model or a "
+                    f"not a Bedrock model id: {m!r}. Expected provider.model, a "
                     "cross-region inference profile like "
-                    "'us.anthropic.claude-sonnet-4-6'"
+                    "'us.anthropic.claude-sonnet-4-6', or a Bedrock ARN (application "
+                    "inference profile, provisioned throughput, custom model)"
                 )
         return v
 
@@ -1693,16 +1687,6 @@ class GatewayConfig(BaseModel):
     # The people Gateway, off by default (PeopleGatewayConfig).
     people: PeopleGatewayConfig = Field(default_factory=PeopleGatewayConfig)
 
-    @model_validator(mode="before")
-    @classmethod
-    def _remote_clients_moved(cls, raw):
-        if isinstance(raw, dict) and "remote_clients" in raw:
-            raise ValueError(
-                "gateway.remote_clients moved to gateway.people.remote_clients, with "
-                "gateway.people.enabled: true; the agent Gateway admits agents only"
-            )
-        return raw
-
     @field_validator("interceptor_extensions")
     @classmethod
     def _extension_packages_are_unique(
@@ -1821,17 +1805,98 @@ class VpcConfig(BaseModel):
                 "security.vpc.endpoints: none needs an imported vpc_id: a created VPC "
                 "has no other path to Bedrock and ECR"
             )
-        if self.cidr and not 16 <= net.prefixlen <= 22:
-            raise ValueError(
-                "security.vpc.cidr: a /16 to /22 (the VPC holds four /24 subnets)"
-            )
+        if self.cidr:  # the created VPC's range: security.vpc_cidr's rules
+            try:
+                parse_vpc_cidr(self.cidr)
+            except ValueError as e:
+                raise ValueError(
+                    str(e).replace("security.vpc_cidr", "security.vpc.cidr")
+                ) from None
         return self
+
+
+VPC_CIDR_DEFAULT = "10.0.0.0/16"
+# RFC 1918 plus the carrier-grade NAT block AWS also accepts for a VPC.
+_VPC_RANGES = tuple(
+    ipaddress.ip_network(n)
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")
+)
+# The network stack makes one /24 public and one /24 private subnet per AZ, so a
+# /20 (16 subnets) covers up to 8 AZs and a /16 leaves room to grow.
+VPC_CIDR_MIN_PREFIX, VPC_CIDR_MAX_PREFIX = 16, 20
+
+
+def parse_vpc_cidr(value: str) -> ipaddress.IPv4Network:
+    """The platform VPC range, or ValueError saying what is wrong with it."""
+    try:
+        net = ipaddress.ip_network(str(value), strict=True)
+    except ValueError as e:
+        raise ValueError(f"security.vpc_cidr {value!r}: {e}") from None
+    if net.version != 4:
+        raise ValueError(f"security.vpc_cidr {value!r}: IPv4 only")
+    if not any(net.subnet_of(r) for r in _VPC_RANGES):
+        raise ValueError(
+            f"security.vpc_cidr {value!r} is not a private range: use 10.0.0.0/8, "
+            "172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10"
+        )
+    if not VPC_CIDR_MIN_PREFIX <= net.prefixlen <= VPC_CIDR_MAX_PREFIX:
+        raise ValueError(
+            f"security.vpc_cidr {value!r}: use a /{VPC_CIDR_MIN_PREFIX} to "
+            f"/{VPC_CIDR_MAX_PREFIX} (the network stack carves /24 subnets out of it)"
+        )
+    return net
+
+
+def public_subnet_cidrs(vpc_cidr: str, az_count: int = 2) -> list[str]:
+    """The public subnets the network stack creates in `vpc_cidr` (one /24 per AZ,
+    allocated first). Checked against the synthesized stack in tests/test_vpc_cidr.py."""
+    base = parse_vpc_cidr(vpc_cidr)
+    subnets = list(base.subnets(new_prefix=24))
+    if len(subnets) < 2 * az_count:
+        raise ValueError(
+            f"security.vpc_cidr {vpc_cidr!r} is too small for {az_count} AZs"
+        )
+    return [str(s) for s in subnets[:az_count]]
+
+
+def client_subnet_cidrs(vpc_cidr: str, az_count: int = 2) -> list[str]:
+    """The Clients subnets (security.client_subnets), allocated after the Public and
+    Private ones. Checked against the synthesized stack in tests/test_vpc_cidr.py."""
+    base = parse_vpc_cidr(vpc_cidr)
+    subnets = list(base.subnets(new_prefix=24))
+    if len(subnets) < 3 * az_count:
+        raise ValueError(
+            f"security.vpc_cidr {vpc_cidr!r} is too small for {az_count} AZs"
+        )
+    return [str(s) for s in subnets[2 * az_count : 3 * az_count]]
+
+
+def private_subnet_cidrs(vpc_cidr: str, az_count: int = 2) -> list[str]:
+    """The private subnets the network stack creates in `vpc_cidr`.
+
+    CDK allocates the /24 subnets in declaration order: the public subnet of
+    each AZ first, then the private one. tests/test_vpc_cidr.py synthesizes the
+    stack and checks this against the real template."""
+    base = parse_vpc_cidr(vpc_cidr)
+    subnets = list(base.subnets(new_prefix=24))
+    if len(subnets) < 2 * az_count:
+        raise ValueError(
+            f"security.vpc_cidr {vpc_cidr!r} is too small for {az_count} AZs"
+        )
+    return [str(s) for s in subnets[az_count : 2 * az_count]]
 
 
 class SecurityConfig(BaseModel):
     model_config = {"extra": "forbid"}
     networking: bool = False  # VPC mode for the runtimes
     vpc: VpcConfig | None = None  # absent: create 10.0.0.0/16 with one NAT
+    # The VPC's address range. Pick it before the first deploy: changing it later
+    # replaces the VPC and everything in it. It must not overlap the networks
+    # that reach the platform (VPN, Direct Connect, peered VPCs).
+    vpc_cidr: str = VPC_CIDR_DEFAULT
+    # One /24 "Clients" subnet per AZ for machines people work on inside the VPC
+    # (a test desktop, a bastion). Internet through the NAT gateway, no public IPs.
+    client_subnets: bool = False
     cloudtrail_alerting: bool = False  # the security stack (trail + alerting)
     resource_policies: bool = False
     egress_filter: bool = False
@@ -1875,6 +1940,11 @@ class SecurityConfig(BaseModel):
                 data = {**data, "org_id": env_org}
         return data
 
+    @field_validator("vpc_cidr")
+    @classmethod
+    def _vpc_cidr_shape(cls, v: str) -> str:
+        return str(parse_vpc_cidr(v))
+
     @field_validator("org_id")
     @classmethod
     def _org_id_shape(cls, v: str) -> str:
@@ -1892,6 +1962,37 @@ class SecurityConfig(BaseModel):
     def _vpc_needs_networking(self) -> SecurityConfig:
         if self.vpc is not None and not self.networking:
             raise ValueError("security.vpc needs security.networking: true")
+        return self
+
+    @model_validator(mode="after")
+    def _client_subnets_need_the_vpc(self) -> SecurityConfig:
+        if self.client_subnets and not self.networking:
+            raise ValueError(
+                "security.client_subnets adds subnets to the platform VPC: set "
+                "security.networking: true"
+            )
+        if self.client_subnets and self.vpc is not None and self.vpc.vpc_id:
+            raise ValueError(
+                "security.client_subnets adds subnets to a VPC the platform creates; "
+                "an imported security.vpc.vpc_id's subnets are its owner's"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _one_vpc_range(self) -> SecurityConfig:
+        # security.vpc.cidr names a created VPC's range too; security.vpc_cidr then
+        # carries it, so the stack and the use cases read one value. An imported
+        # VPC's cidr is its owner's range and leaves vpc_cidr alone.
+        vpc = self.vpc
+        if vpc is None or vpc.vpc_id or not vpc.cidr:
+            return self
+        cidr = str(parse_vpc_cidr(vpc.cidr))
+        if "vpc_cidr" in self.model_fields_set and self.vpc_cidr != cidr:
+            raise ValueError(
+                f"security.vpc_cidr {self.vpc_cidr} and security.vpc.cidr {vpc.cidr} "
+                "disagree: set one"
+            )
+        self.vpc_cidr = cidr
         return self
 
     @model_validator(mode="after")
@@ -3112,16 +3213,41 @@ class UseCaseManifest(BaseModel):
 
 
 @functools.cache
+def _scan_use_cases(root: Path) -> tuple[dict[str, UseCaseManifest], dict[str, str]]:
+    broken: dict[str, str] = {}
+    found = _discover(root, UseCaseManifest, broken)
+    for name in broken:
+        print(
+            f"WARNING: skipping use-cases/{name}/, whose manifest.yaml does not load "
+            "(`deploy.sh usecase list` says why)",
+            file=sys.stderr,
+        )
+    return found, broken
+
+
 def discover_use_cases(root: Path = USE_CASES_DIR) -> dict[str, UseCaseManifest]:
-    """Load every use-cases/<name>/manifest.yaml. A broken manifest is a hard
-    error naming the file — a contribution must not half-load.
+    """Load every use-cases/<name>/manifest.yaml that loads. One that does not, such as
+    a folder written for another platform_interface, is left out and listed by
+    broken_use_cases(): config load refuses it only when platform.yaml names it, so a
+    stale folder never blocks the others, or `usecase list` and `usecase remove`.
 
     Cached per root, since a synth asks many times; the result is shared, so never
     mutate it, and call ``cache_clear()`` after writing a manifest."""
-    return _discover(root, UseCaseManifest)
+    return _scan_use_cases(root)[0]
 
 
-def _discover(root: Path, model):
+def broken_use_cases(root: Path = USE_CASES_DIR) -> dict[str, str]:
+    """{folder name: why its manifest does not load}, for the folders
+    discover_use_cases() leaves out."""
+    return _scan_use_cases(root)[1]
+
+
+discover_use_cases.cache_clear = _scan_use_cases.cache_clear
+
+
+def _discover(root: Path, model, broken: dict[str, str] | None = None):
+    """{name: manifest} for root/*/manifest.yaml. A manifest that does not load raises,
+    naming the file, unless ``broken`` is given: then it goes there instead."""
     found = {}
     if not root.is_dir():
         return found
@@ -3130,12 +3256,29 @@ def _discover(root: Path, model):
         # manifest holds {{tokens}} and is not a use case.
         if mf.parent.name.startswith("_"):
             continue
-        manifest = model.model_validate(yaml.safe_load(mf.read_text()))
-        if manifest.name != mf.parent.name:
-            raise ValueError(
-                f"{mf}: manifest name {manifest.name!r} must match its "
-                f"directory {mf.parent.name!r}"
+        try:
+            manifest = model.model_validate(yaml.safe_load(mf.read_text()))
+            if manifest.name != mf.parent.name:
+                raise ValueError(
+                    f"{mf}: manifest name {manifest.name!r} must match its "
+                    f"directory {mf.parent.name!r}"
+                )
+        except (ValueError, yaml.YAMLError) as exc:
+            if broken is None:
+                raise
+            why = (
+                "; ".join(
+                    ".".join(map(str, e["loc"]))
+                    + ": " * bool(e["loc"])
+                    # The message alone: str(exc) repeats the whole manifest.
+                    + e["msg"].removeprefix("Value error, ")
+                    for e in exc.errors()
+                )
+                if isinstance(exc, ValidationError)
+                else str(exc)
             )
+            broken[mf.parent.name] = f"{mf}: {why}"
+            continue
         found[manifest.name] = manifest
     return found
 
@@ -3320,6 +3463,13 @@ class PlatformConfig(BaseModel):
         if not places:
             return raw
         missing = sorted({name for name, _ in places})
+        broken = broken_use_cases()
+        if any(n in broken for n in missing):
+            raise ValueError(
+                "platform.yaml names use case(s) whose manifest.yaml does not load:\n"
+                + "".join(f"  - {broken[n]}\n" for n in missing if n in broken)
+                + "Fix the manifest, or take the use case out of platform.yaml."
+            )
         catalog = load_use_case_catalog()
         known = [catalog[n] for n in missing if n in catalog]
         raise ValueError(
@@ -3842,20 +3992,21 @@ def load_platform_config(path: str | Path) -> PlatformConfig:
     return PlatformConfig.model_validate(raw)
 
 
-def region_override_error(
+def region_override_warning(
     config: PlatformConfig, environ: dict[str, str]
 ) -> str | None:
     """An exported AWS_REGION that differs from the Region platform.yaml sets.
 
-    Every other override is deliberate, but many shells export AWS_REGION for other
-    work, and it would silently move the whole deployment to another Region.
+    platform.yaml's region wins (apply_environment_overrides ignores the export), since
+    many shells export AWS_REGION for other work, AWS CloudShell among them. deploy.sh,
+    design and doctor name both values, so the operator sees which one is used.
     """
     exported = environ.get("AWS_REGION", "")
     if exported and "region" in config.model_fields_set and exported != config.region:
         return (
             f"AWS_REGION={exported} is exported, but platform.yaml sets region: "
-            f"{config.region}. Unset AWS_REGION, set it to {config.region}, or change "
-            "platform.yaml's region"
+            f"{config.region}. Using {config.region}; change platform.yaml's region "
+            f"to deploy to {exported}"
         )
     return None
 
@@ -3872,8 +4023,9 @@ def apply_environment_overrides(
     Empty values are ignored, matching deploy.sh's fill-if-unset behavior.
     """
     env = environ if environ is not None else dict(os.environ)
-    if problem := region_override_error(config, env):
-        raise ValueError(problem)
+    if "region" in config.model_fields_set:
+        # platform.yaml's region is authoritative (region_override_warning).
+        env = {k: v for k, v in env.items() if k != "AWS_REGION"}
     raw = config.model_dump()
 
     def put(path: tuple[str, ...], value: object) -> None:
@@ -3899,6 +4051,7 @@ def apply_environment_overrides(
         "MODEL_ID": ("agents", "model_id"),
         "CEDAR_MODE": ("security", "cedar", "mode"),
         "ORG_ID": ("security", "org_id"),
+        "VPC_CIDR": ("security", "vpc_cidr"),
         "ALARM_EMAIL": ("observability", "alarm_email"),
     }
     for key, path in scalar_paths.items():
@@ -3910,6 +4063,7 @@ def apply_environment_overrides(
         "ENABLE_A2A": ("agents", "a2a"),
         "USE_LONG_TERM_MEMORY": ("agents", "memory", "long_term"),
         "ENABLE_NETWORKING": ("security", "networking"),
+        "ENABLE_CLIENT_SUBNETS": ("security", "client_subnets"),
         "ENABLE_SECURITY": ("security", "cloudtrail_alerting"),
         "ENABLE_RESOURCE_POLICIES": ("security", "resource_policies"),
         "ENABLE_EGRESS_FILTER": ("security", "egress_filter"),
@@ -3957,6 +4111,16 @@ def apply_environment_overrides(
     return PlatformConfig.model_validate(raw)
 
 
+#: A Bedrock ARN an allow-list may name: an application inference profile, a
+#: provisioned throughput, a custom or foundation model, an inference profile. It goes
+#: into the runtime role's policy as written.
+BEDROCK_MODEL_ARN_RE = re.compile(
+    r"arn:aws(?:-[a-z]+)*:bedrock:[a-z0-9-]*:(?:\d{12})?:"
+    r"(?:application-inference-profile|inference-profile|provisioned-model|"
+    r"custom-model|foundation-model)/[A-Za-z0-9.:_/-]+"
+)
+
+
 def allowed_model_resources(models: list[str], partition: str = "aws") -> list[str]:
     """IAM resource ARNs for the runtime role's BedrockModels statement.
 
@@ -3978,6 +4142,11 @@ def allowed_model_resources(models: list[str], partition: str = "aws") -> list[s
     """
     resources: list[str] = []
     for m in models:
+        if m.startswith("arn:"):
+            # Exactly this resource. An application inference profile also needs the
+            # model it routes to, which the allow-list then names beside it.
+            resources.append(m)
+            continue
         if m.startswith("global."):
             base = m[len("global.") :]
             resources += [
@@ -4030,6 +4199,8 @@ def _base_env(config: PlatformConfig) -> dict[str, str]:
         "LTM_RELEVANCE_SCORE": str(config.agents.memory.relevance_score),
         "ENABLE_WEB_SEARCH": str(config.web_search_enabled).lower(),
         "ENABLE_NETWORKING": str(config.security.networking).lower(),
+        "VPC_CIDR": config.security.vpc_cidr,
+        "ENABLE_CLIENT_SUBNETS": str(config.security.client_subnets).lower(),
         "ENABLE_SECURITY": str(config.security.cloudtrail_alerting).lower(),
         "ENABLE_RESOURCE_POLICIES": str(config.security.resource_policies).lower(),
         "ENABLE_EGRESS_FILTER": str(config.security.egress_filter).lower(),
@@ -4871,6 +5042,17 @@ def design_plan(config: PlatformConfig, account: str = "") -> list[str]:
     ]
     lines += [f"  {s}" for s in stacks]
 
+    if config.security.networking:
+        lines += [
+            "",
+            f"Network: VPC {config.security.vpc_cidr}"
+            + (
+                ", client subnets "
+                + ", ".join(client_subnet_cidrs(config.security.vpc_cidr))
+                if config.security.client_subnets
+                else ""
+            ),
+        ]
     on = [
         name
         for name, flag in (
@@ -4940,22 +5122,27 @@ def resolve_region(root: Path | None = None) -> str:
     (verify, invoke, monitor, check_*) reports on the region the deploy
     actually used instead of silently defaulting to us-east-1:
 
-        env AWS_REGION/AWS_DEFAULT_REGION > platform.yaml > workshop.env
-        > AWS profile > us-east-1
+        platform.yaml's region > env AWS_REGION/AWS_DEFAULT_REGION > platform.yaml's
+        default > workshop.env > AWS profile > us-east-1
 
     `root` overrides the repository root (tests); PLATFORM_CONFIG overrides
     the manifest path, mirroring deploy.sh.
     """
+    root = root or Path(__file__).resolve().parents[1]
+    manifest = Path(os.environ.get("PLATFORM_CONFIG") or root / "platform.yaml")
+    config = None
+    if manifest.exists():
+        try:
+            config = load_platform_config(manifest)
+        except Exception:  # noqa: BLE001, S110 — deploy fails loudly on a bad
+            pass  # manifest; a read-only tool just falls through the chain.
+    if config is not None and "region" in config.model_fields_set:
+        return config.region
     region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION")
     if region:
         return region
-    root = root or Path(__file__).resolve().parents[1]
-    manifest = Path(os.environ.get("PLATFORM_CONFIG") or root / "platform.yaml")
-    if manifest.exists():
-        try:
-            return load_platform_config(manifest).region
-        except Exception:  # noqa: BLE001, S110 — deploy fails loudly on a bad
-            pass  # manifest; a read-only tool just falls through the chain.
+    if config is not None:
+        return config.region
     saved = root / "workshop.env"
     if saved.exists():
         match = re.search(r"^AWS_REGION=([a-z0-9-]+)$", saved.read_text(), re.MULTILINE)
@@ -5030,7 +5217,12 @@ def _main() -> int:
     except Exception as exc:  # noqa: BLE001 — YAML syntax, missing file: print it all
         print(f"INVALID: {args[0]}\n{exc}", file=sys.stderr)
         return 1
+    # deploy.sh pins AWS_REGION to this, over an exported one, and names both.
+    pinned_region = config.region if "region" in config.model_fields_set else ""
     if "--effective-env" in flags:
+        warning = region_override_warning(config, dict(os.environ))
+        if warning and "--export" not in flags:  # --export is machine-read
+            print(f"WARNING: {warning}", file=sys.stderr)
         try:
             config = apply_environment_overrides(config)
         except ValidationError as exc:
@@ -5040,7 +5232,7 @@ def _main() -> int:
             print(f"  {exc}", file=sys.stderr)
             return 1
     try:
-        return _run_action(flags, config, args[0])
+        return _run_action(flags, config, args[0], pinned_region=pinned_region)
     except ValueError as exc:
         # Contract errors (an unlisted federated account, a use case whose
         # stacks are missing): one clear line, never a traceback.
@@ -5062,7 +5254,9 @@ def _print_invalid(source: str, exc: ValidationError) -> int:
     return 1
 
 
-def _run_action(flags: set[str], config: PlatformConfig, source: str) -> int:
+def _run_action(
+    flags: set[str], config: PlatformConfig, source: str, *, pinned_region: str = ""
+) -> int:
     if not flags & {"--export", "--design"}:
         # --export is machine-read by deploy.sh with 2>&1; keep it key=value only.
         # --design prints them in the plan.
@@ -5071,6 +5265,8 @@ def _run_action(flags: set[str], config: PlatformConfig, source: str) -> int:
     if "--export" in flags:
         for key, value in to_env(config).items():
             print(f"{key}={value}")
+        if pinned_region:
+            print(f"PLATFORM_REGION={pinned_region}")
         return 0
     if "--stacks" in flags:
         # The contract's view of the footprint; CDK_DEFAULT_ACCOUNT selects

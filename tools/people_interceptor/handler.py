@@ -6,12 +6,9 @@ The people Gateway's authorizer has already refused a request without a valid to
 from a remote client (gate 1). This function is gate 2, and the only place the token
 is read after that:
 
-* **Where the claims come from.** With `CLAIMS_PATH` unset (the default), the
-  `Authorization` header, whose JWT is verified here again: RS256 with a `kid` from the
-  pool's JWKS (https only, keys under 2048 bits refused), `iss` the pool's issuer,
-  `exp` with a minute of skew. With `CLAIMS_PATH` set, the claims object the Gateway
-  put at that dotted path of the event, never under `body` or `headers`, which the
-  client writes.
+* **Where the claims come from.** The `Authorization` header, whose JWT is verified
+  here again: RS256 with a `kid` from the pool's JWKS (https only, keys under 2048 bits
+  refused), `iss` the pool's issuer, `exp` with a minute of skew.
 * **What they must say.** `token_use` is `access`; `client_id` is one of the remote
   clients (`ALLOWED_CLIENTS`, named by `CLIENT_NAMES`); the token was issued for this Gateway: `aud` names its
   URL, or `scope` holds `<url>/people` (the URL is read from `RESOURCE_PARAMETER` in
@@ -72,8 +69,6 @@ _DECODE_OPTIONS = {
     "verify_aud": False,
     "enforce_minimum_key_length": True,
 }
-#: The parts of the event the client writes: claims are never read from them.
-_CLIENT_WRITTEN = ("body", "headers")
 #: The asymmetric algorithms an issuer's token may use. Never `none` or HMAC: a shared
 #: secret would let anyone who holds it mint a token.
 ISSUER_ALGORITHMS = frozenset(
@@ -236,25 +231,6 @@ def verify_token(token: str) -> dict:
         raise Refused(f"invalid token: {type(e).__name__}") from e
 
 
-def _at(event: dict, path: str) -> object:
-    node: object = event
-    for part in path.split("."):
-        if not isinstance(node, dict):
-            return None
-        node = node.get(part)
-    return node
-
-
-def _claims_from_input(event: dict, path: str) -> dict:
-    parts = path.split(".")
-    if not path or any(p in _CLIENT_WRITTEN for p in parts):
-        raise Refused("claims path names a part the client writes")
-    claims = _at(event, path)
-    if not isinstance(claims, dict):
-        raise Refused("no claims in the Gateway's input")
-    return claims
-
-
 def _as_list(value: object) -> list[str]:
     if isinstance(value, list):
         return [str(v) for v in value if str(v)]
@@ -347,7 +323,7 @@ def issuer_groups(claims: dict) -> list[str]:
     mapping = json.loads(os.environ.get("GROUP_MAP") or "{}")
     if not mapping:
         return values
-    # Only mapped groups, as the pool's group hook adds them to a console token.
+    # Only mapped groups, as the pool's group hook adds them to an app sign-in token.
     return list(dict.fromkeys(g for v in values for g in mapping.get(v, [])))
 
 
@@ -425,13 +401,8 @@ def _shape(value: str) -> str:
     return f"an address at {domain}, {case}"
 
 
-def caller_of(event: dict, request: dict) -> dict:
-    path = os.environ.get("CLAIMS_PATH", "")
-    if path:
-        claims = _claims_from_input(event, path)
-    else:
-        claims = verify_token(_bearer(request.get("headers")))
-    return checked(claims)
+def caller_of(request: dict) -> dict:
+    return checked(verify_token(_bearer(request.get("headers"))))
 
 
 def _log(body: object, verdict: str, caller: dict | None, reason: str | None) -> None:
@@ -487,7 +458,7 @@ def handler(event, _context=None):
         _log(body, "refused", None, "not a single JSON-RPC call")
         return _refusal(None, "the request is not a single JSON-RPC call")
     try:
-        caller = caller_of(event, request)
+        caller = caller_of(request)
     except Refused as why:
         _log(body, "refused", None, str(why))
         return _refusal(request_id, "the token could not be verified")

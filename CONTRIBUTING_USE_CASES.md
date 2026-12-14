@@ -42,7 +42,8 @@ synthesizes your stack from it and checks that `verify.py` fails without a deplo
 - `platform_interface`: the version of `docs/PLATFORM_INTERFACE.md` you wrote the use case
   against. The scaffold fills in the current one. Loading `platform.yaml`, and so the synth,
   refuses a use case whose version is missing or is not the platform's, and the error names
-  both versions. When the interface version goes up, check your use case against the
+  both versions. A folder whose manifest does not load and that `platform.yaml` does not
+  name blocks nothing: the platform skips it with a warning, and `usecase list` shows why. When the interface version goes up, check your use case against the
   changes, then raise the number;
 - what you `require` from the platform footprint, which is the set of core
   stacks a deployment contains, named by suffix (like `gateway`, `auth`);
@@ -73,8 +74,10 @@ A use case can live in its own repository and be added to a checkout of the plat
 3. It copies the use case to `use-cases/<name>/`, without `.git` or caches.
 4. It runs the same steps as `check_repository_structure.py --fix` and
    `gen_use_case_index.py`: it links the use case's skills and lists its pages in the docs.
-5. It merges the use case's `platform.example.yaml` into `platform.yaml`. It adds only the
-   keys that `platform.yaml` does not have, and never changes a value that is already set.
+5. It merges the use case's `platform.example.yaml` into `platform.yaml`, after the example
+   of each layer the use case requires that `platform.yaml` does not enable yet (`usecase
+   enable` does the same for a use case already in `use-cases/`). It adds only the keys that
+   `platform.yaml` does not have, and never changes a value that is already set.
    It writes the file again, which removes its comments, so first it saves a copy, with
    the comments, as `platform.yaml.<time>.bak`.
 6. It prints what you still have to fill in: placeholder values, such as `example.com`
@@ -87,10 +90,10 @@ To move to a newer release of a use case that `add` copied in, run `add` again w
 update with git.
 
 `add` runs no code from the use case. The next synth runs its `stack.py`, so add only use
-cases whose code you trust. `.gitignore` ignores every folder under `use-cases/` except
-the shipped ones, so git does not track an added use case. To commit one to your
-repository, add a `!use-cases/<name>/` line to `.gitignore`. `usecase new` adds that line
-for the use case it creates.
+cases whose code you trust. `add` lists the folder it copies in `.git/info/exclude`, so git
+does not track an added use case. To commit one to your repository, delete that line. A use
+case made with `usecase new`, or copied from `use-cases/_template/` by hand, is not ignored:
+`git status` shows it.
 
 `usecase remove <name>` takes the use case out of the checkout again:
 [Removing a use case from the repository](#removing-a-use-case-from-the-repository).
@@ -147,8 +150,9 @@ Raise `ref` when a newer release of the use case passes against the platform. Th
   Cognito tokens), never by importing core stacks. The one exception is
   `stacks.runtime_stack.RuntimeStack` (see `docs/PLATFORM_INTERFACE.md`).
   `stack.py` gets `ctx`, a frozen `UseCaseContext`. It contains project,
-  environment, prefix, ssm_prefix, region, cdk_env, and `platform`, the
-  validated `platform.yaml`. The full list is in `docs/PLATFORM_INTERFACE.md`.
+  environment, prefix, ssm_prefix, region, cdk_env, `platform`, the
+  validated `platform.yaml`, and the VPC's ranges (`vpc_cidr` and the subnet
+  ranges) when the footprint has networking. The full list is in `docs/PLATFORM_INTERFACE.md`.
   `ctx` and SSM are everything you need.
 
 ## Clients on the shared Gateway
@@ -256,7 +260,8 @@ encryption: the key policy has no statement for CloudWatch Logs, so a log group
 encrypted with this key fails to deploy. Allow your roles to use it only
 through a service. Every KMS statement on a key you do not define needs a
 `kms:ViaService` condition. The condition names DynamoDB, S3, CloudWatch Logs,
-SNS or SQS (`dynamodb.<region>.amazonaws.com`, ...). The synth refuses a
+SNS, SQS, AgentCore, Secrets Manager or Systems Manager (`dynamodb.<region>.amazonaws.com`,
+...). The synth refuses a
 statement without one. The CDK `grant_*` helpers, on a table or bucket
 encrypted with an imported key, create KMS statements with no
 condition. So add the KMS statement yourself.
@@ -306,7 +311,11 @@ answers the call. The package is imported as `extensions.<directory name>`, so
 use relative imports inside it. To read your own tables or parameters, grant
 `gateway/interceptor-role-arn` access to them from your stack. The synth refuses
 a grant on that role that names anything your use case does not define. The
-same rule applies to the Gateway role.
+same rule applies to the Gateway role. The one exception is a parameter your
+use case writes at run time rather than through CloudFormation: a read-only
+grant (`ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParameterHistory`) on
+exactly one such parameter under `<ssm_prefix>/use-cases/<name>/`, its ARN
+naming the stack's own Region and account and no wildcard.
 
 Layers, resources several use cases share, are in [`layers/README.md`](layers/README.md).
 
@@ -331,7 +340,16 @@ deployment settings:
   `USE_CASE_CONFIG`.
 
 It runs with the repository's `.venv` Python, from the repository root. Parse
-the verb yourself, and exit non-zero on failure.
+the verb yourself, and keep to these rules, because an operator command acts on a live
+deployment:
+
+- With no verb, print the verbs and exit `2`. `usecase run <your-name>` and
+  `usecase run <your-name> --help` hand that on to `ops.py` unchanged.
+- `<verb> --help` prints that verb's usage and runs nothing: no AWS call, no prompt.
+- Refuse an option the verb does not know before it acts on anything, so a typo never
+  reaches a prompt or a write.
+- Exit `0` ok, `1` failure, `2` usage. On a failure print `FAIL: <cause>`, never a
+  traceback, as `verify.py` does.
 
 ## The verify contract
 
@@ -381,7 +399,11 @@ python scripts/gen_use_case_index.py                  # removes it from the plat
 
 `./scripts/deploy.sh usecase remove <name>` runs these three steps. It refuses while
 `platform.yaml` still names the use case anywhere, such as under `use_cases:`, in a layer's
-access row or in an interceptor extension's path, and it changes no deployment.
+access row or in an interceptor extension's path, and it changes no deployment. It asks
+before it deletes the folder; `--yes` skips the question, and is required when there is no
+terminal to ask on. It also refuses a git clone, and a folder holding changes that git has
+not committed, unless you pass `--force`. A copy that `usecase add` made is ignored by git,
+so it has nothing to commit, and `add` can copy it again.
 
 Run the same two scripts after you copy a use case's folder into `use-cases/` by hand: they
 add its skill links and its entries. `usecase add` runs them for you.

@@ -168,7 +168,7 @@ HOTSWAP=0
 for f in acquire_m2m_deployment_lock switch_issuer_consumers_first \
     migrate_legacy_m2m_secret_export rotate_legacy_m2m_client \
     rebind_orchestrator_observability release_m2m_deployment_lock; do
-    eval "$f() { :; }"
+    eval "$f() { echo \"guard $f\" >> \"\$TMP/cdk.args\"; }"
 done
 # shellcheck disable=SC2034  # read by the eval'd deploy_stacks
 PREFIX=p ORCHESTRATOR_OBSERVABILITY_HANDOFF=0 M2M_ROTATION_CONTEXT_ARGS=()
@@ -179,6 +179,12 @@ grep -q -- 'deploy uc-stack --exclusively' "$TMP/cdk.args" \
     || fail "--stack would deploy the target's dependencies too: $(cat "$TMP/cdk.args")"
 grep -q -- '--concurrency 6' "$TMP/cdk.args" \
     || fail "deploy runs one stack at a time: $(cat "$TMP/cdk.args")"
+# Every targeted deploy runs the upgrade guards before its first stack.
+first=$(grep -n -m1 'deploy uc-stack' "$TMP/cdk.args" | cut -d: -f1)
+for g in switch_issuer_consumers_first migrate_legacy_m2m_secret_export rotate_legacy_m2m_client; do
+    at=$(grep -n -m1 "^guard $g$" "$TMP/cdk.args" | cut -d: -f1 || true)
+    [ -n "$at" ] && [ "$at" -lt "$first" ] || fail "$g does not run before the stacks deploy"
+done
 : > "$TMP/cdk.args"
 HOTSWAP=1 STACK_FILTER=uc-stack PATH="$STUB2:$PATH" deploy_stacks uc-stack >/dev/null 2>&1 \
     || fail "hotswap deploy errored"
@@ -202,21 +208,29 @@ PROJECT_DIR="$REPO_ROOT"
 PLATFORM_CONFIG="$TMP/platform.yaml"
 cat > "$PLATFORM_CONFIG" <<'YAML'
 project: from-yaml
+environment: yamlenv
 region: eu-west-1
 agents:
   pattern: langgraph-agent
 YAML
 printf 'AGENT_PATTERN=strands-agent\nAWS_REGION=eu-central-1\n' > "$CFG"  # pragma: allowlist secret
-unset PROJECT_NAME AGENT_PATTERN AWS_REGION 2>/dev/null || true
-AWS_REGION="us-west-2"            # explicit env: must survive everything
-apply_platform_config
+unset PROJECT_NAME AGENT_PATTERN AWS_REGION AWS_DEFAULT_REGION ENVIRONMENT 2>/dev/null || true
+ENVIRONMENT="fromenv"             # explicit env: must survive everything
+AWS_REGION="us-west-2"            # except the Region: platform.yaml's wins, with a warning
+region_out=$(log_warn() { echo "$*"; }; apply_platform_config 2>&1)
+apply_platform_config >/dev/null 2>&1
 load_config
-[ "$AWS_REGION" = "us-west-2" ]        || fail "env var lost to platform.yaml: $AWS_REGION"
+[ "$ENVIRONMENT" = "fromenv" ]         || fail "env var lost to platform.yaml: $ENVIRONMENT"
+[ "$AWS_REGION" = "eu-west-1" ] && [ "$AWS_DEFAULT_REGION" = "eu-west-1" ] \
+    && [ "$CDK_DEFAULT_REGION" = "eu-west-1" ] \
+    || fail "an exported AWS_REGION beat platform.yaml's region: $AWS_REGION"
+grep -q "AWS_REGION=us-west-2 is exported, but platform.yaml sets region: eu-west-1" <<< "$region_out" \
+    || fail "no warning naming both Regions: $region_out"
 # Unset (not just wrong) when the loader could not run at all — keep the guard
 # tolerant of that so the message explains it instead of `set -u` aborting here.
 [ "${PROJECT_NAME:-}" = "from-yaml" ] || fail "platform.yaml value not applied: ${PROJECT_NAME:-unset} (is pydantic installed?)"
 [ "$AGENT_PATTERN" = "langgraph-agent" ] || fail "workshop.env beat platform.yaml: $AGENT_PATTERN"
-echo "PASS: env > platform.yaml > workshop.env precedence"
+echo "PASS: env > platform.yaml > workshop.env precedence; platform.yaml's region over an exported one"
 
 # (j) an invalid platform.yaml stops the run instead of deploying defaults.
 printf 'agents:\n  pattern: skynet\n' > "$PLATFORM_CONFIG"
@@ -494,27 +508,48 @@ echo "PASS: stack counts sum list-stacks pages"
 
 # (q) the post-destroy sweep finds what the config cannot see, and deletes
 # only when told to: --yes deletes, NON_INTERACTIVE without --yes only warns.
-eval "$(sed -n '/^sweep_leftovers()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
+# A sibling deployment whose prefix starts with ours (environment prefix-2) is never
+# touched: its stacks carry its own Environment tag, its log groups sit under its prefix,
+# and a destroyed production deployment's retained group carries its tags.
+for f in stack_table own_stacks own_log_groups sweep_leftovers; do
+    eval "$(sed -n "/^$f()/,/^}/p" "$SCRIPT_DIR/deploy.sh")"
+done
 # shellcheck disable=SC2329  # invoked from inside the eval'd function
 aws() {
     printf '%s\n' "$*" >> "$TMP/aws.args"
     case "$1 $2" in
-        "cloudformation list-stacks")   echo "check-prefix-networking" ;;
+        "cloudformation describe-stacks")
+            printf '%s\t%s\t%s\t%s\n' \
+                check-prefix-networking CREATE_COMPLETE check prefix \
+                check-prefix-2-networking CREATE_COMPLETE check prefix-2 \
+                check-prefix-untagged CREATE_COMPLETE None None ;;
         "logs describe-log-groups")
-            [[ "$*" == *codebuild* ]] && echo "/aws/codebuild/check-prefix-build-orchestrator"
-            [[ "$*" == *lambda* ]] && echo "/aws/lambda/check-prefix-build-trigger-orchestrator"
-            [[ "$*" == *"prefix check-prefix-"* ]] && echo "check-prefix-runtime-orchestrator-BuildTriggerLogs-x"
+            [[ "$*" == *codebuild* ]] && printf '%s\tarn:x:%s:*\n' \
+                /aws/codebuild/check-prefix-build-orchestrator /aws/codebuild/check-prefix-build-orchestrator \
+                /aws/codebuild/check-prefix-2-build-orchestrator /aws/codebuild/check-prefix-2-build-orchestrator
+            [[ "$*" == *lambda* ]] && printf '%s\tarn:x:%s:*\n' \
+                /aws/lambda/check-prefix-build-trigger-orchestrator /aws/lambda/check-prefix-build-trigger-orchestrator \
+                /aws/lambda/check-prefix-prod-people-interceptor /aws/lambda/check-prefix-prod-people-interceptor
+            [[ "$*" == *"prefix check-prefix-"* ]] && printf '%s\tarn:x:%s:*\n' \
+                check-prefix-runtime-orchestrator-BuildTriggerLogs-x check-prefix-runtime-orchestrator-BuildTriggerLogs-x
             ;;
+        "logs list-tags-for-resource")
+            [[ "$*" == *":*"* ]] && return 1
+            if [[ "$*" == *check-prefix-prod-* ]]; then printf 'check\tprefix-prod\n'
+            else printf 'None\tNone\n'; fi ;;
         "secretsmanager describe-secret")
             [[ "$*" == *check-prefix-idp-client-secret* ]] ;;
         "ssm get-parameters-by-path")
             [[ "$*" == *"--path /check/prefix/"* ]] \
-                && echo "/check/prefix/use-cases/uc/autonomy/trigger-mode" ;;
+                && printf '%s\n' /check/prefix/use-cases/uc/autonomy/trigger-mode \
+                    /check/prefix/auth/m2m-deployment-lock ;;
         *) return 0 ;;
     esac
 }
 # shellcheck disable=SC2034
 AWS_REGION="us-east-1" PROJECT_NAME="check" ENVIRONMENT="prefix"
+# shellcheck disable=SC2034
+M2M_DEPLOYMENT_LOCK_PARAMETER="/check/prefix/auth/m2m-deployment-lock"
 
 : > "$TMP/aws.args"
 YES=1 NON_INTERACTIVE=0 sweep_leftovers >/dev/null 2>&1 || fail "sweep failed with --yes"
@@ -528,10 +563,19 @@ grep -q "delete-log-group --log-group-name /aws/lambda/check-prefix-build-trigge
     || fail "Lambda log group not deleted with --yes: $(cat "$TMP/aws.args")"
 grep -q "delete-log-group --log-group-name check-prefix-runtime-orchestrator-BuildTriggerLogs-x" "$TMP/aws.args" \
     || fail "stack-named log group not deleted with --yes: $(cat "$TMP/aws.args")"
+grep -q "delete-stack --stack-name check-prefix-2-\|delete-stack --stack-name check-prefix-untagged" "$TMP/aws.args" \
+    && fail "the sweep deleted a stack of another deployment: $(cat "$TMP/aws.args")"
+grep -q "delete-log-group --log-group-name /aws/codebuild/check-prefix-2-" "$TMP/aws.args" \
+    && fail "the sweep deleted a live sibling deployment's log group"
+grep -q "delete-log-group --log-group-name /aws/lambda/check-prefix-prod-" "$TMP/aws.args" \
+    && fail "the sweep deleted a log group tagged for another deployment"
 # A parameter an operator command wrote outside CloudFormation (a trigger mode) would
 # make the next deployment of this project and environment start from it.
 grep -q "ssm delete-parameter --name /check/prefix/use-cases/uc/autonomy/trigger-mode" "$TMP/aws.args" \
     || fail "leftover SSM parameter not deleted with --yes: $(cat "$TMP/aws.args")"
+# The destroy's own lock is under the same path; deleting it fails the lock's release.
+grep -q "ssm delete-parameter --name /check/prefix/auth/m2m-deployment-lock" "$TMP/aws.args" \
+    && fail "the sweep deleted the destroy's own deployment lock"
 
 : > "$TMP/aws.args"
 YES=0 NON_INTERACTIVE=1 sweep_leftovers >/dev/null 2>&1 || fail "sweep failed non-interactive"
@@ -543,7 +587,7 @@ YES=1 NON_INTERACTIVE=0 DEPLOYMENT_MODE=production sweep_leftovers >/dev/null 2>
     || fail "production sweep failed"
 grep -q "delete-log-group" "$TMP/aws.args" \
     && fail "production sweep deleted retained logs: $(cat "$TMP/aws.args")"
-unset DEPLOYMENT_MODE
+unset DEPLOYMENT_MODE M2M_DEPLOYMENT_LOCK_PARAMETER
 unset -f aws
 echo "PASS: post-destroy sweep reports always, deletes only with --yes"
 
@@ -556,8 +600,13 @@ VERSIONING="None"
 aws() {
     printf '%s\n' "$*" >> "$TMP/aws.args"
     case "$1 $2" in
-        "cloudformation list-stacks") echo "check-prefix-uc-x-console" ;;
-        "cloudformation describe-stack-resources") echo "check-prefix-logs-bucket" ;;
+        "cloudformation describe-stacks")
+            printf '%s\t%s\t%s\t%s\n' \
+                check-prefix-uc-x-console DELETE_FAILED check prefix \
+                check-prefix-2-uc-x-console DELETE_FAILED check prefix-2 \
+                check-prefix-auth CREATE_COMPLETE check prefix ;;
+        "cloudformation describe-stack-resources")
+            [[ "$*" == *"--stack-name check-prefix-uc-x-console "* ]] && echo "check-prefix-logs-bucket" ;;
         "s3api get-bucket-versioning") echo "$VERSIONING" ;;
         *) return 0 ;;
     esac
@@ -567,6 +616,8 @@ YES=1 NON_INTERACTIVE=0 empty_unemptied_buckets >/dev/null 2>&1 \
     || fail "an unemptied bucket was not emptied with --yes"
 grep -q "s3 rm s3://check-prefix-logs-bucket --recursive" "$TMP/aws.args" \
     || fail "s3 rm not called on the failed bucket: $(cat "$TMP/aws.args")"
+grep -q "describe-stack-resources --stack-name check-prefix-2-\|describe-stack-resources --stack-name check-prefix-auth" "$TMP/aws.args" \
+    && fail "emptied buckets of a stack that is not this deployment's failed one"
 : > "$TMP/aws.args"
 YES=0 NON_INTERACTIVE=1 empty_unemptied_buckets >/dev/null 2>&1 \
     && fail "NON_INTERACTIVE without --yes reported an emptied bucket"
@@ -794,8 +845,10 @@ out=$(run_design deploy --profile migration 2>&1) \
 grep -q "identity.tenant_id is a placeholder" <<<"$out" \
     || fail "deploy did not reject migration placeholders: $out"
 out=$(run_design design --stack x 2>&1) && fail "design accepted a deploy option"
-out=$(run_design usecase list 2>&1) || fail "usecase list failed: $out"
-grep -q "hello-platform" <<<"$out" || fail "usecase list did not reach scripts/usecase.py: $out"
+# Over the tests' own use cases, so it holds with every real one removed.
+out=$(run_design usecase --use-cases-dir "$REPO_ROOT/tests/fixtures/platform/use-cases" list 2>&1) \
+    || fail "usecase list failed: $out"
+grep -q "tenant-a" <<<"$out" || fail "usecase list did not reach scripts/usecase.py: $out"
 printf 'project: glue-check\n' > "$DESIGN_DIR/platform.yaml"
 out=$(NON_INTERACTIVE=1 run_design build --dry-run 2>&1) || true
 grep -q "Credentials\|credentials" <<<"$out" || fail "build did not route into the deploy flow: $out"
@@ -1099,5 +1152,204 @@ PLATFORM_CONFIG="$TMP/no-platform.yaml" YES=1
 prompt_region < /dev/null || fail "prompt_region prompted under --yes"
 unset -f no_prompts prompt_region log_info log_warn
 echo "PASS: the Region menu re-asks a bad answer and is skipped with platform.yaml or --yes"
+
+# (ab) The legacy M2M secret migration and client rotation, run on a stub AWS CLI and a
+# stub cdk that record every change. Each run's record is compared with the phases in
+# their order: the secret-bearing export goes only after Identity reads the Secrets
+# Manager copy, and the old client goes only after every consumer accepts both clients.
+eval "$(sed -n '/^live_stack_count()/,/^}/p; /^read_optional_rotation_parameter()/,/^}/p;
+                /^redact_legacy_m2m_output()/,/^}/p;
+                /^migrate_legacy_m2m_secret_export()/,/^}/p;
+                /^rotate_legacy_m2m_client()/,/^}/p' "$SCRIPT_DIR/deploy.sh")"
+M2M_CALLS="$TMP/m2m-calls"
+log_info() { :; }
+log_step() { :; }
+log_error() { printf '%s\n' "$*" >&2; }
+# shellcheck disable=SC2034  # read by the eval'd functions
+PREFIX="m2m-dev" PROJECT_NAME="m2m" ENVIRONMENT="dev" AWS_REGION="us-east-1"
+CONTEXT_ARGS=(-c "project=m2m")
+# The stub account: the auth stack's legacy outputs and the rotation checkpoints.
+# shellcheck disable=SC2034  # read by the stubs and the eval'd functions
+m2m_state() {
+    LEGACY_EXPORTS="$1" V2_EXPORTS="$2" LEGACY_CLIENT="$3" RETIRED_ID="$4" NOT_BEFORE="$5"
+    AUTH_STACKS=1 IDP_MODE=brokered DEPLOYMENT_STRATEGY=centralized
+    FEDERATED_M2M_CONSUMERS_UPDATED=0 M2M_ROTATION_CONTEXT_ARGS=()
+    : > "$M2M_CALLS"
+}
+# shellcheck disable=SC2329
+aws() {
+    case "${1:-} ${2:-}" in
+        "cloudformation describe-stacks")
+            case "$*" in
+                *UserPoolM2MClientDescribeCognitoUserPoolClient*)
+                    [ "$LEGACY_EXPORTS" != unreadable ] || return 255
+                    echo "$LEGACY_EXPORTS" ;;
+                *m2m-client-id-v2*) echo "$V2_EXPORTS" ;;
+                *ExportsOutputRefUserPoolM2MClient*) echo "$LEGACY_CLIENT" ;;
+                *) return 1 ;;
+            esac ;;
+        "cloudformation list-stacks") echo "$AUTH_STACKS" ;;
+        "ssm get-parameters")
+            case "$*" in
+                *m2m-retired-client-id*) echo "$RETIRED_ID" ;;
+                *m2m-retired-not-before*) echo "$NOT_BEFORE" ;;
+                *) return 1 ;;
+            esac ;;
+        "ssm put-parameter"|"ssm delete-parameters") echo "aws $*" >> "$M2M_CALLS" ;;
+        *) return 1 ;;
+    esac
+}
+# shellcheck disable=SC2329
+npx() {
+    echo "npx $*" >> "$M2M_CALLS"
+    if [ "${2:-}" = ls ]; then
+        printf '%s\n' "$PREFIX-auth" "$PREFIX-gateway" "$PREFIX-identity" "$PREFIX-runtime-orchestrator"
+    fi
+}
+# The record without the flags every call carries, and with the drain deadline named.
+m2m_calls() {
+    sed -E 's/ --exclusively| --require-approval never| -c project=m2m| --type String| --overwrite| --region us-east-1//g;
+            s/--value [0-9]{9,}/--value <deadline>/; s/ +/ /g; s/ $//' "$M2M_CALLS"
+}
+expect_calls() {
+    local want got
+    want="$(printf '%s\n' "$@")"
+    got="$(m2m_calls)"
+    [ "$got" = "$want" ] || fail "$label: the calls were
+$got
+expected
+$want"
+}
+AUTH="npx cdk deploy m2m-dev-auth"
+CONSUMERS="npx cdk deploy m2m-dev-gateway m2m-dev-runtime-orchestrator"
+LS="npx cdk ls -c retired_m2m_client_id=old-client"
+CHECKPOINTS="/m2m/dev/auth/m2m-retired-client-id /m2m/dev/auth/m2m-retired-not-before"
+
+label="migration from the legacy export"
+m2m_state 1 0 None None None
+migrate_legacy_m2m_secret_export
+expect_calls "$AUTH -c retain_legacy_m2m_export=true" \
+    "npx cdk deploy m2m-dev-identity -c retain_legacy_m2m_client=true" \
+    "$AUTH -c retain_legacy_m2m_client=true"
+label="migration after a partial rollback"  # export gone, the V2 exports not both there
+m2m_state 0 1 None None None
+migrate_legacy_m2m_secret_export
+[ "$(m2m_calls | wc -l)" -eq 3 ] || fail "$label did not run all three phases again: $(m2m_calls)"
+label="a finished migration"
+m2m_state 0 2 None None None
+migrate_legacy_m2m_secret_export
+expect_calls
+label="migration in direct mode"
+m2m_state 1 0 None None None
+IDP_MODE=direct migrate_legacy_m2m_secret_export
+expect_calls
+label="migration on an unreadable auth stack"
+m2m_state unreadable 0 None None None
+out=$( (migrate_legacy_m2m_secret_export) 2>&1 ) && fail "$label continued"
+grep -q "its M2M migration state could not be read" <<<"$out" || fail "$label: $out"
+expect_calls
+label="migration with no auth stack yet"
+m2m_state unreadable 0 None None None
+AUTH_STACKS=0
+migrate_legacy_m2m_secret_export
+expect_calls
+echo "PASS: the M2M secret migration runs its three phases in order, and only when needed"
+
+label="rotation of the legacy client"
+m2m_state 0 2 old-client None None
+before=$(date +%s)
+rotate_legacy_m2m_client
+expect_calls "$LS" \
+    "$CONSUMERS -c retired_m2m_client_id=old-client" \
+    "$AUTH -c retain_legacy_m2m_client=true" \
+    "npx cdk deploy m2m-dev-identity -c transition_m2m_consumers=true" \
+    "$AUTH -c transition_m2m_consumers=true" \
+    "aws ssm put-parameter --name /m2m/dev/auth/m2m-retired-client-id --value old-client" \
+    "$AUTH" \
+    "aws ssm put-parameter --name /m2m/dev/auth/m2m-retired-not-before --value <deadline>"
+deadline=$(sed -nE 's/.*m2m-retired-not-before .*--value ([0-9]+).*/\1/p' "$M2M_CALLS")
+[ "$deadline" -ge $((before + 3900)) ] && [ "$deadline" -le $(($(date +%s) + 3900)) ] \
+    || fail "$label: the drain deadline $deadline is not 65 minutes after $before"
+[ "${M2M_ROTATION_CONTEXT_ARGS[*]}" = "-c retired_m2m_client_id=old-client" ] \
+    || fail "$label: later deploys do not keep the retired client: ${M2M_ROTATION_CONTEXT_ARGS[*]}"
+label="rotation while issued tokens drain"
+m2m_state 0 2 None old-client $(($(date +%s) + 600))
+rotate_legacy_m2m_client
+expect_calls "$LS"
+[ "${M2M_ROTATION_CONTEXT_ARGS[*]}" = "-c retired_m2m_client_id=old-client" ] \
+    || fail "$label: the retired client left the authorizers early"
+label="rotation after the drain"
+m2m_state 0 2 None old-client $(($(date +%s) - 1))
+rotate_legacy_m2m_client
+expect_calls "$LS" "$CONSUMERS" "aws ssm delete-parameters --names $CHECKPOINTS"
+[ "${#M2M_ROTATION_CONTEXT_ARGS[@]}" -eq 0 ] || fail "$label kept the retired client"
+label="rotation recovering a failed delete"  # checkpoint written, old client still there
+m2m_state 0 2 old-client old-client None
+rotate_legacy_m2m_client
+expect_calls "$LS" "$CONSUMERS -c retired_m2m_client_id=old-client" "$AUTH" \
+    "aws ssm put-parameter --name /m2m/dev/auth/m2m-retired-not-before --value <deadline>"
+label="federated rotation"
+m2m_state 0 2 old-client None None
+out=$( (DEPLOYMENT_STRATEGY=federated rotate_legacy_m2m_client) 2>&1 ) \
+    && fail "$label went on without the workloads"
+grep -q "M2MClientIdV2Export and M2MClientSecretNameV2Export" <<<"$out" || fail "$label: $out"
+expect_calls "$LS" "$CONSUMERS -c retired_m2m_client_id=old-client"
+label="federated rotation after the workloads moved"
+m2m_state 0 2 old-client None None
+DEPLOYMENT_STRATEGY=federated FEDERATED_M2M_CONSUMERS_UPDATED=1 rotate_legacy_m2m_client
+[ "$(m2m_calls | grep -c "^$AUTH")" -eq 3 ] || fail "$label did not rotate: $(m2m_calls)"
+label="rotation in direct mode"
+m2m_state 0 2 old-client old-client None
+IDP_MODE=direct rotate_legacy_m2m_client
+expect_calls "aws ssm delete-parameters --names $CHECKPOINTS"
+unset -f aws npx m2m_state m2m_calls expect_calls live_stack_count \
+    read_optional_rotation_parameter redact_legacy_m2m_output \
+    migrate_legacy_m2m_secret_export rotate_legacy_m2m_client
+echo "PASS: the M2M client rotation runs its phases in order, drains 65 minutes, and waits for federated workloads"
+
+# (ac) The deployment summary and `export` keep only the reviewed values: an exported
+# file holds the allow-listed parameters and outputs and nothing else, and only its owner
+# may read it.
+# export_artifacts' Python has a `}` of its own in column 0, so its range runs to the banner
+# after it; the banner is a comment.
+eval "$(sed -n '/^print_summary()/,/^}/p; /^export_artifacts()/,/^# ═/p' "$SCRIPT_DIR/deploy.sh")"
+mkdir -p "$TMP/export"
+ln -s "$SCRIPT_DIR/../.venv" "$TMP/export/.venv"
+# shellcheck disable=SC2034  # read by the eval'd functions
+PROJECT_DIR="$TMP/export"
+# shellcheck disable=SC2034  # read by the eval'd functions
+BOLD="" BLUE="" NC=""
+log_header() { :; }
+log_warn() { :; }
+# Through eval, as the real ones arrived: older shellcheck releases read a plain
+# definition here as the first, after the lock checks above call them (SC2218).
+eval 'acquire_m2m_deployment_lock() { :; }; release_m2m_deployment_lock() { :; }'
+secret_seed="secret-value-that-must-not-export"
+# shellcheck disable=SC2329
+aws() {
+    case "${1:-} ${2:-}" in
+        "ssm get-parameters-by-path")
+            printf '[{"Name":"/m2m/dev/auth/mode","Value":"brokered"},{"Name":"/m2m/dev/auth/m2m-client-secret-name","Value":"%s"}]' "$secret_seed" ;;
+        "cloudformation list-stacks") echo "m2m-dev-gateway" ;;
+        "cloudformation describe-stacks")
+            printf '[{"OutputKey":"GatewayUrl","OutputValue":"https://gw.example"},{"OutputKey":"ExportsOutputFnGetAttUserPoolM2MClientClientSecret","OutputValue":"%s"}]' "$secret_seed" ;;
+        *) return 1 ;;
+    esac
+}
+out=$(print_summary) || fail "the summary failed: $out"
+grep -q "GatewayUrl: https://gw.example" <<<"$out" || fail "the summary lost a reviewed output: $out"
+! grep -q "$secret_seed" <<<"$out" || fail "the summary printed an unreviewed output"
+export_artifacts || fail "export failed"
+exported=("$TMP"/export/workshop-outputs-*.json)
+[ "${#exported[@]}" -eq 1 ] && [ -f "${exported[0]}" ] || fail "export wrote no single file"
+[ "$(stat -c %a "${exported[0]}" 2>/dev/null || stat -f %Lp "${exported[0]}")" = 600 ] \
+    || fail "the exported file is readable by others"
+grep -q '"/m2m/dev/auth/mode"' "${exported[0]}" && grep -q 'https://gw.example' "${exported[0]}" \
+    || fail "export lost a reviewed value: $(cat "${exported[0]}")"
+! grep -q "$secret_seed\|m2m-client-secret-name" "${exported[0]}" \
+    || fail "export kept an unreviewed value: $(cat "${exported[0]}")"
+unset -f aws print_summary export_artifacts sanitize_public_metadata log_header log_warn \
+    acquire_m2m_deployment_lock release_m2m_deployment_lock
+echo "PASS: the summary and export keep only reviewed values, in a file only its owner reads"
 
 echo "OK: all deploy-config checks passed"

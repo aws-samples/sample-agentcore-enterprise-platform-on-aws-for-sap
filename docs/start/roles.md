@@ -19,16 +19,16 @@ Roles come in scopes, from the widest to the narrowest. This page covers the two
 Each use case adds its own roles in narrower scopes, and gives the group that grants each one:
 
 <!-- use-cases:begin roles -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/docs/roles.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 <!-- use-cases:end -->
 
 ## Platform roles
 
 | Role | Responsible for | Access today |
 |---|---|---|
-| **Cloud engineer** | The AWS accounts, the continuous integration and delivery (CI/CD) pipeline and `platform.yaml`. Deploying, verifying and removing the platform, the SAP layer and the use cases. Networking, encryption keys and alarms | AWS credentials that may deploy in the account |
+| **Cloud engineer** | The AWS accounts, the continuous integration and delivery (CI/CD) pipeline and `platform.yaml`. Deploying, verifying and removing the platform, the layers and the use cases. Networking, encryption keys and alarms. Which sites each knowledge base reads (`site_urls`), agreed with the owners of those sites, because every use case that claims the base reads all of them | AWS credentials that may deploy in the account |
 | **Security engineer** | The security controls (Cedar, Amazon Bedrock Guardrails, Amazon Virtual Private Cloud (VPC) isolation, AWS Key Management Service (AWS KMS), AWS CloudTrail, service control policies (SCPs)), the threat models, the security scans and the production readiness checklist | Read access to the account |
-| **Identity administrator** | Federation with the corporate identity provider, and the mapping from its groups to the user pool's groups. This mapping decides who has each role that a use case grants through a group | The identity provider, and `identity.group_map` in `platform.yaml` |
+| **Identity administrator** | Federation with the corporate identity provider, and the mapping from its groups to the user pool's groups. This mapping decides who has each role that a use case grants through a group. With the knowledge layer, the Entra app registration that its SharePoint connectors sign in as: its certificate, and its permissions, limited to the sites it reads (`Sites.Selected`) | The identity provider, and `identity.group_map` in `platform.yaml` |
 
 ## SAP roles
 

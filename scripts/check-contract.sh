@@ -18,7 +18,7 @@ PY="${PY:-$REPO/.venv/bin/python}"
 
 export CDK_DEFAULT_ACCOUNT="${CDK_DEFAULT_ACCOUNT:-111111111111}"
 export CDK_DEFAULT_REGION="${CDK_DEFAULT_REGION:-us-east-1}"
-# Each fixture sets its own region; an exported AWS_REGION that differs stops the synth.
+# A fixture that names no region would take an exported AWS_REGION; keep them as shipped.
 unset AWS_REGION AWS_DEFAULT_REGION
 # The shipped presets carry placeholders (REPLACE_ME client ids, sentinel
 # account ids) on purpose; a real deploy refuses them. The gate only proves the
@@ -44,8 +44,9 @@ restore_context() {
 }
 # PIPE included: `check-contract.sh | head` must not skip the restore.
 trap restore_context EXIT INT TERM PIPE
-# Presets are the shipped profiles; tests/fixtures/contract/ holds extra
-# footprints worth pinning (e.g. a use case enabled), same parity rules.
+# Presets are the shipped profiles; tests/fixtures/contract/ holds extra platform
+# footprints worth pinning, and each use case's or layer's fixtures/contract/ the
+# footprints that enable it, so deleting its folder takes them along. Same parity rules.
 CONFIGS=(presets/*.yaml)
 [ -d tests/fixtures/contract ] && CONFIGS+=(tests/fixtures/contract/*.yaml)
 for d in {use-cases,layers}/*/fixtures/contract; do [ -d "$d" ] && CONFIGS+=("$d"/*.yaml); done # and each owner's
@@ -111,7 +112,16 @@ for run in "${RUNS[@]}"; do
     [ "$acct" != "$CDK_DEFAULT_ACCOUNT" ] && name="$name@$acct"
     workdir="$(mktemp -d)"
 
-    CDK_DEFAULT_ACCOUNT="$acct" "$PY" -m infra_utils.platform_config --stacks "$preset" 2>/dev/null | sort > "$workdir/expected"
+    # Under set -e and pipefail a refused config used to end the run here, silently.
+    if ! CDK_DEFAULT_ACCOUNT="$acct" "$PY" -m infra_utils.platform_config --stacks "$preset" \
+        > "$workdir/stacks" 2> "$workdir/contract.log"; then
+        echo "FAIL: $name — the contract refused it:" >&2
+        tail -5 "$workdir/contract.log" >&2
+        fail=1
+        rm -rf "$workdir"
+        continue
+    fi
+    sort "$workdir/stacks" > "$workdir/expected"
 
     if ! CDK_DEFAULT_ACCOUNT="$acct" npx --no-install cdk ls \
         --app "env PLATFORM_CONFIG=$preset CDK_DEFAULT_ACCOUNT=$acct $PY -B app.py" \

@@ -12,6 +12,8 @@ From `layers/sap/systems`, cheapest first:
 - the newest start banner each runtime logged since its last update says
   `Session Verify: True`, so the server verifies SAP's certificate;
 - each SAP target on the Gateway is READY;
+- the check's settings were last written by a stack deploy as the execution role the
+  deployed interceptor trusts (its CFN_EXEC_ROLE_ARN); otherwise every SAP call is refused;
 - when the check's settings say Cedar enforces, the live Gateway's policy engine is
   in ENFORCE: the check lets an ungoverned claimed write through on that word alone;
 - through the first target, the platform's own M2M client, which no use case
@@ -38,6 +40,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 sys.path.insert(0, str(REPO / "layers" / "sap" / "lib"))
 sys.path.insert(0, str(REPO))
+# Last, so its sap_check package shadows nothing: the check's own trust rule.
+sys.path.append(str(REPO / "layers" / "sap"))
 
 
 def mcp(url: str, token: str, method: str, params=None) -> dict:
@@ -329,36 +333,33 @@ def check_ingest(
     return None, sorted(set(ceilings) - subscribed)
 
 
-#: CloudFormation writing as a CDK app's bootstrap execution role in this account.
-_CFN_WRITER = r"arn:aws[a-z-]*:sts::{account}:assumed-role/cdk-[a-z0-9]+-cfn-exec-role-{account}-[a-z0-9-]+/AWSCloudFormation"
+def deployed_exec_role(lam, prefix: str) -> str:
+    """The execution role whose writes the deployed checks trust: CFN_EXEC_ROLE_ARN
+    on the interceptor. Raises when it is unset, which refuses every SAP call."""
+    fn = f"{prefix}-egress-interceptor"
+    env = lam.get_function_configuration(FunctionName=fn).get("Environment") or {}
+    role = (env.get("Variables") or {}).get("CFN_EXEC_ROLE_ARN")
+    if not role:
+        raise ValueError(
+            f"{fn} has no CFN_EXEC_ROLE_ARN, so the layer's check trusts no parameter "
+            "and refuses every SAP call: deploy the gateway stack again"
+        )
+    return role
 
 
-def subscription_of(ssm, name: str, account: str) -> dict | None:
+def subscription_of(ssm, name: str, role: str) -> dict | None:
     """A use case's published subscription, or None when it has none.
 
-    Raises when its latest version was not written by a stack deploy: a hand-written
-    subscription could vouch for a rule another stack added. Read from the parameter's
-    history, as the layer's check reads a claim.
+    Raises when its latest version was not written by a stack deploy as `role`: a
+    hand-written subscription could vouch for a rule another stack added. Read as
+    the layer's check reads a claim.
     """
-    entries, token = [], None
+    from sap_check.trusted import cloudformation_wrote
+
     try:
-        while True:
-            page = ssm.get_parameter_history(
-                Name=name, MaxResults=50, **({"NextToken": token} if token else {})
-            )
-            entries += page["Parameters"]
-            token = page.get("NextToken")
-            if not token:
-                break
+        return json.loads(cloudformation_wrote(ssm, name, role))
     except ssm.exceptions.ParameterNotFound:
         return None
-    latest = max(entries, key=lambda e: e["Version"])
-    writer = latest.get("LastModifiedUser") or ""
-    if not re.fullmatch(_CFN_WRITER.format(account=account), writer):
-        raise ValueError(
-            f"{name} was last written by {writer or 'nobody known'}, not a stack deploy"
-        )
-    return json.loads(latest["Value"])
 
 
 #: What a subscribed rule's one target may carry: an input transform, a role or HTTP
@@ -439,6 +440,9 @@ def main() -> int:
     if len(runtimes) != len(ours):
         found = {r["agentRuntimeName"] for r in runtimes}
         sys.exit(f"FAIL: SAP runtime(s) missing: {sorted(set(ours) - found)}")
+    exec_role = deployed_exec_role(
+        boto3.client("lambda", region_name=region), f"{project}-{env}"
+    )
     logs = boto3.client("logs", region_name=region)
     unstarted: list[str] = []
     for r in runtimes:
@@ -465,10 +469,21 @@ def main() -> int:
         if verifying is None:
             unstarted.append(r["agentRuntimeName"])
 
+    from sap_check.trusted import Untrusted, cloudformation_wrote
+
+    try:
+        # As the check reads it: otherwise the refusals below would pass for it.
+        settings = cloudformation_wrote(
+            ssm, f"/{project}/{env}/layers/sap/check", exec_role
+        )
+    except Untrusted as e:
+        sys.exit(
+            f"FAIL: {e}, not a stack deploy as {exec_role}, so the layer's check "
+            "refuses every SAP call: ./scripts/deploy.sh layer run sap rewrite"
+        )
     gateway_id = param("gateway/id")
     mismatch = cedar_mismatch(
-        json.loads(param("layers/sap/check")),
-        control.get_gateway(gatewayIdentifier=gateway_id),
+        json.loads(settings), control.get_gateway(gatewayIdentifier=gateway_id)
     )
     if mismatch:
         sys.exit(f"FAIL: {mismatch}")
@@ -511,15 +526,12 @@ def main() -> int:
             s: param(f"layers/sap/systems/{s}/sender-role-arn")
             for s in ingest["systems"]
         }
-        account = boto3.client("sts", region_name=region).get_caller_identity()[
-            "Account"
-        ]
         subscriptions = {
             uc: sub
             for uc in ingest["ceilings"]
             if (
                 sub := subscription_of(
-                    ssm, f"/{project}/{env}/layers/sap/subscriptions/{uc}", account
+                    ssm, f"/{project}/{env}/layers/sap/subscriptions/{uc}", exec_role
                 )
             )
         }
@@ -550,7 +562,8 @@ def main() -> int:
     print(
         f"OK: {len(runtimes)} SAP runtime(s) READY, admitting only the Gateway's role, "
         f"with log retention, verifying SAP's certificate; {len(systems)} SAP "
-        "target(s) READY; the live Cedar mode matches the check's settings; the "
+        "target(s) READY; the check's settings were written by a stack deploy and "
+        "the live Cedar mode matches them; the "
         f"layer's check refused an unclaimed client's SAP read and odata_delete{door}"
         f"{banner}"
     )

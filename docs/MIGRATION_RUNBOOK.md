@@ -108,7 +108,7 @@ displaying its value.
 
 `deploy.sh deploy`, `build`, and `workshop` run the same declared-secret
 check right after validating credentials and before bootstrap or any stack is
-created. A missing or unreadable secret stops the deploy and prints the
+created. A missing secret, or one with no value, stops the deploy and prints the
 secret names, instead of letting the runtime fail to start with HTTP 424.
 If the check cannot run because the Python dependencies are not installed,
 the deploy also stops; it never proceeds without having checked the secrets.
@@ -448,8 +448,8 @@ remove the isolated accelerator environment with:
 Review retained resources and external integrations separately; `destroy`
 applies only to resources managed by this accelerator.
 For non-production full-footprint cleanup, the post-destroy sweep also lists
-service-created CodeBuild and Lambda log groups under the exact project and
-environment prefix. Confirm their deletion, or use `--yes` when that cleanup
+service-created CodeBuild and Lambda log groups of this project and environment,
+never those of another environment whose name starts with this one. Confirm their deletion, or use `--yes` when that cleanup
 was pre-approved. Production mode never sweeps retained service log groups.
 
 ## EBA evidence checklist

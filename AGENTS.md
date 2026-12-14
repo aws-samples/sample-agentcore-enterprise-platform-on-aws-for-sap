@@ -16,7 +16,7 @@ This repository is the **Agentic Business Platform Accelerator for SAP on AWS**.
 The use cases in this checkout that have their own pages:
 
 <!-- use-cases:begin -->
-- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.2.1/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
+- [SAP exception handling](https://github.com/aws-samples/sample-business-process-agents-on-aws-for-sap/blob/v0.3.0/README.md) (`business-operations`): Business process agents for SAP exception handling, on the shared platform's Gateway, Cedar engine and interceptor.
 - [Claude Code and Cowork on Amazon Bedrock](use-cases/claude-3p-on-bedrock/README.md) (`claude-3p-on-bedrock`): Claude Code and Claude Desktop/Cowork on Amazon Bedrock through Anthropic's Claude apps gateway, with Microsoft Entra ID sign-in and per-team model access, on the platform's private network.
 - [hello-sap](use-cases/hello-sap/walkthrough.md) (`hello-sap`): Reference SAP use case — reads SAP through the SAP layer as its own Gateway client, and writes nothing.
 <!-- use-cases:end -->
@@ -39,7 +39,7 @@ Before you make a change, decide whether it belongs to the platform (core) or to
 | `docs/` | Platform documentation, read as Markdown on GitHub; start at `docs/home.md`. `docs/start/` is this product's entry: what it is, concepts, the quickstart and where to go next by role |
 | `dashboard/`, `migration/`, `docker/` | Local deployment dashboard, migration adapter, local container setup |
 | `use-cases/<name>/` | One directory per use case. `_template/` is what `deploy.sh usecase new` copies; `hello-platform/` is the reference. A use case can have its own `AGENTS.md`; read it before you work there. Its `skills/` (linked from `.claude/skills/`, `.agents/skills/` and `.kiro/skills/`) are instructions for coding agents, such as how to deploy it. Each `SKILL.md` says when to use it |
-| `layers/<name>/` | Layers: resources that several use cases build on. Each layer stack deploys after the stacks whose AWS Systems Manager (SSM) parameters it reads (`layers/README.md`). `layers/sap/` contains the AWS for SAP Model Context Protocol (MCP) Server runtimes and targets, and the check that refuses an SAP call that no use case has claimed. Read its `walkthrough.md` before you work there |
+| `layers/<name>/` | Layers: resources that several use cases build on. Each layer stack deploys after the stacks whose AWS Systems Manager (SSM) parameters it reads (`layers/README.md`). `layers/sap/` contains the AWS for SAP Model Context Protocol (MCP) Server runtimes and targets, and the check that refuses an SAP call that no use case has claimed. Read its `walkthrough.md` before you work there. `layers/knowledge/` serves managed Amazon Bedrock knowledge bases as Gateway targets |
 | `sap_kit/` | Code that the fork's use cases share: the function and Gateway-target helpers, the name checks, the Cedar helpers and the MCP Gateway proxy. Its `skills/` holds `start-here`, the repository's entry skill, which routes to each installed use case's skills. The fork owns it, so upstream merges never change it. See its `README.md` |
 | `tests/` | The pytest suite, for the platform and the use cases |
 
@@ -50,8 +50,8 @@ place. A person, CI and a coding agent then all run the same commands.
 
 - `scripts/deploy.sh` is the only entry point: `doctor`, `design`, `build` (same as
   `deploy`), `verify`, `synth`, `diff`, `destroy`, `workshop`, `export`, `ls`, `config`,
-  `migrate`, `usecase new|add|remove|list|run` and `layer run`. The comment at the top of `scripts/deploy.sh`
-  gives the options of each one. It needs bash 4 or newer (macOS ships 3.2).
+  `migrate`, `usecase new|add|enable|remove|list|run` and `layer run`. The comment at the top of `scripts/deploy.sh`
+  gives the options of each one. It needs bash 4.4 or newer (macOS ships 3.2).
 - A use case's operator commands are in its `ops.py`. They run as
   `scripts/deploy.sh usecase run <name> <verb>`.
 - Never add a second dispatcher: no new Makefile targets, npm scripts or shell wrappers
